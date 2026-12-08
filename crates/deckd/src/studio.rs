@@ -76,6 +76,9 @@ pub struct Studio {
     pub updates: OnceLock<Arc<crate::updates::Updater>>,
     save_gen: AtomicU64,
     dirty_pending: AtomicBool,
+    /// What each key of the current page shows on the device (`view_hash`). Partial updates leave out
+    /// unchanged keys: the D200 shows a key black when an update sends it the image it already shows.
+    shown: Mutex<HashMap<(u8, u8), u64>>,
     pub blocked: AtomicBool,
     pub paused: AtomicBool,
     /// Called when the process should end (tray "Beenden", /api/shutdown, installer).
@@ -92,6 +95,16 @@ fn pages_of(cfg: &Value, profile: &str) -> Vec<String> {
         .as_array()
         .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
         .unwrap_or_default()
+}
+
+/// Fingerprint of what a key shows: image, text and font.
+fn view_hash(v: &KeyView) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    v.png.hash(&mut h);
+    v.text.hash(&mut h);
+    v.font.as_ref().map(|f| Value::Object(f.clone()).to_string()).hash(&mut h);
+    h.finish()
 }
 
 pub fn sget<'a>(v: &'a Value, k: &str) -> &'a str {
@@ -159,6 +172,7 @@ impl Studio {
             updates: OnceLock::new(),
             save_gen: AtomicU64::new(0),
             dirty_pending: AtomicBool::new(false),
+            shown: Mutex::new(HashMap::new()),
             blocked: AtomicBool::new(false),
             paused: AtomicBool::new(false),
             on_shutdown: OnceLock::new(),
@@ -577,7 +591,12 @@ impl Studio {
         }
         self.sync_plugins(&keys);
         dev.update_small(|s| s.mode = small_mode);
-        match dev.set_page(&out, font.as_ref(), false) {
+        let shown = dev.set_page(&out, font.as_ref(), false);
+        *self.shown.lock() = match &shown {
+            Ok(_) => out.iter().map(|(ck, v)| (*ck, view_hash(v))).collect(),
+            Err(_) => HashMap::new(),
+        };
+        match shown {
             Ok(n) => {
                 let page = self.st.lock().page.clone();
                 self.emit("render", json!({"page": page, "bytes": n}));
@@ -694,16 +713,29 @@ impl Studio {
             self.render();
             return;
         }
-        let out: Vec<_> = dirty
+        let views: Vec<_> = dirty
             .iter()
             .filter_map(|key| {
                 let (c, r) = parse_kname(key)?;
                 let k = keys.get(key).cloned().unwrap_or_else(|| json!({}));
-                Some(((c, r), self.key_view(&k, c, r)))
+                let v = self.key_view(&k, c, r);
+                let h = view_hash(&v);
+                Some((((c, r), v), h))
             })
             .collect();
-        if let Err(e) = dev.set_page(&out, font.as_ref(), true) {
-            self.log(&format!("Plugin-Update fehlgeschlagen: {e}"));
+        let (out, hashes): (Vec<_>, Vec<_>) = {
+            let shown = self.shown.lock();
+            views.into_iter().filter(|((ck, _), h)| shown.get(ck) != Some(h)).unzip()
+        };
+        if out.is_empty() {
+            return;
+        }
+        match dev.set_page(&out, font.as_ref(), true) {
+            Ok(_) => self.shown.lock().extend(out.iter().map(|(ck, _)| *ck).zip(hashes)),
+            Err(e) => {
+                self.shown.lock().clear();
+                self.log(&format!("Plugin-Update fehlgeschlagen: {e}"));
+            }
         }
     }
 
