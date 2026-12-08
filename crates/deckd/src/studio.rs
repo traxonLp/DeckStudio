@@ -593,7 +593,7 @@ impl Studio {
             // the key keeps its own image and text (e.g. a wallpaper tile); the plugin only acts
             return (png, text);
         }
-        let ap = ph.appearance(a);
+        let ap = ph.appearance(a, k["fixed_look"].as_bool().unwrap_or(false));
         let icons = k.get("icons").and_then(Value::as_array).cloned().unwrap_or_default();
         let state_icon = (ap.state > 0)
             .then(|| icons.get(ap.state as usize))

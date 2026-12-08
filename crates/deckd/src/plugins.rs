@@ -565,10 +565,15 @@ impl PluginHost {
         }
     }
 
-    pub fn appearance(&self, a: &Value) -> Appearance {
+    /// `fixed`: the key keeps the plugin's base look; its state and images (setState/setImage) are ignored.
+    pub fn appearance(&self, a: &Value, fixed: bool) -> Appearance {
         let (png, text, state, img) = {
             let inner = self.inner.lock();
-            let inst = inner.inst.get(sget(a, "actionid")).cloned().unwrap_or_default();
+            let mut inst = inner.inst.get(sget(a, "actionid")).cloned().unwrap_or_default();
+            if fixed {
+                inst.state = 0;
+                inst.png = None;
+            }
             let mut img = None;
             if inst.png.is_none()
                 && let Some(p) = inner.by_action.get(sget(a, "plugin")).and_then(|u| inner.plugins.get(u))
