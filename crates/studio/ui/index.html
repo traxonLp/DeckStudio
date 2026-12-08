@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<title>Deck Studio</title>
+<style>
+  html, body { height: 100%; margin: 0; background: #050505; color: #e8e8e8; font: 11px/1.6 "JetBrains Mono", Consolas, monospace; letter-spacing: .14em; text-transform: uppercase; }
+  body { display: flex; align-items: center; justify-content: center; }
+  .box { width: 260px; max-width: 80vw; }
+  .logo { display: block; width: 100%; height: auto; margin-bottom: 28px; }
+  .spin { height: 2px; margin-bottom: 14px; background: rgba(255,255,255,.16); position: relative; overflow: hidden; }
+  .spin::after { content: ""; position: absolute; top: 0; bottom: 0; width: 30%; background: #fff; animation: s 1.1s cubic-bezier(.2,.8,.2,1) infinite; }
+  .err .spin { background: repeating-linear-gradient(-55deg, rgba(255,255,255,.3) 0 5px, rgba(255,255,255,.08) 5px 11px); height: 8px; }
+  .err .spin::after { display: none; }
+  .err #msg { color: #fff; }
+  #msg { color: #7a7a7a; }
+  #detail { color: #7a7a7a; margin-top: 8px; white-space: pre-wrap; text-transform: none; letter-spacing: .02em; }
+  @keyframes s { from { left: -30%; } to { left: 100%; } }
+  /* no system frame (src/main.rs): title bar, border and the cut top-right corner, like the UI (studio-ui/src/frame.rs) */
+  body { --wedge: #5c5c5c; }
+  body.blurred { --wedge: #262626; }
+  body::after { content: ""; position: fixed; inset: 0; border: 1px solid var(--wedge); pointer-events: none; }
+  body::before { content: ""; position: fixed; top: 0; right: 0; width: 16px; height: 16px; pointer-events: none; z-index: 2;
+    background: linear-gradient(45deg, transparent calc(50% - 1.2px), var(--wedge) calc(50% - 1.2px) calc(50% + 1.2px), transparent calc(50% + 1.2px)); }
+  body.maxed::before, body.maxed::after { display: none; }
+  #tb { position: fixed; top: 0; left: 0; right: 0; height: 34px; display: flex; justify-content: flex-end; border-bottom: 1px solid rgba(255,255,255,.16); user-select: none; }
+  #tb button { width: 46px; border: 0; padding: 0; background: none; color: #e8e8e8; display: flex; align-items: center; justify-content: center; }
+  #tb button:hover { background: rgba(255,255,255,.08); color: #fff; }
+  #tb button.x:hover { background: repeating-linear-gradient(-55deg, rgba(255,255,255,.24) 0 5px, rgba(255,255,255,.06) 5px 11px); }
+  #tb button.x:active { background: #fff; color: #000; }
+  #tb svg { width: 10px; height: 10px; fill: none; stroke: currentColor; }
+</style>
+</head>
+<body>
+<header id="tb" data-tauri-drag-region="deep">
+  <button data-cmd="minimize" aria-label="Minimieren"><svg viewBox="0 0 10 10"><path d="M0 5.5H10"/></svg></button>
+  <button data-cmd="toggle_maximize" aria-label="Maximieren"><svg viewBox="0 0 10 10"><path d="M.5 .5H9.5V9.5H.5Z"/></svg></button>
+  <button data-cmd="close" class="x" aria-label="Schließen"><svg viewBox="0 0 10 10"><path d="M.5 .5L9.5 9.5M9.5 .5L.5 9.5"/></svg></button>
+</header>
+<div class="box" id="box">
+  <img class="logo" src="wordmark.svg" alt="Deck Studio">
+  <div class="spin"></div>
+  <div id="msg">Verbinde mit dem Deck-Dienst …</div>
+  <div id="detail"></div>
+</div>
+<script>
+  // first line in the language the app passes in (src/main.rs); later lines come translated from the app
+  if (window.deckLang === "en") {
+    document.documentElement.lang = "en";
+    document.getElementById("msg").textContent = "Connecting to the deck service …";
+    const labels = { minimize: "Minimize", toggle_maximize: "Maximize", close: "Close" };
+    document.querySelectorAll("#tb button").forEach((b) => b.setAttribute("aria-label", labels[b.dataset.cmd]));
+  }
+  // Called by the app (src/main.rs) while it looks for / starts deckd.
+  window.deckStatus = (msg, detail, error) => {
+    document.getElementById("msg").textContent = msg;
+    document.getElementById("detail").textContent = detail || "";
+    document.getElementById("box").classList.toggle("err", !!error);
+  };
+  // title bar: window commands allowed by capabilities/window.json
+  const win = (cmd) => window.__TAURI_INTERNALS__ ? window.__TAURI_INTERNALS__.invoke("plugin:window|" + cmd) : Promise.reject();
+  document.querySelectorAll("#tb button").forEach((b) => b.addEventListener("click", () => win(b.dataset.cmd).catch(() => {})));
+  const maxed = () => win("is_maximized").then((m) => document.body.classList.toggle("maxed", !!m)).catch(() => {});
+  const focus = () => setTimeout(() => document.body.classList.toggle("blurred", !document.hasFocus()));
+  addEventListener("resize", maxed); addEventListener("focus", focus); addEventListener("blur", focus);
+  maxed(); focus();
+</script>
+</body>
+</html>

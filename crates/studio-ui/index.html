@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<title>Deck Studio – Ulanzi D200</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- icons and fonts ship with the app (works offline); assets/gen: the fonts of the wallpaper generator: Font Awesome Free 7.3.1 (solid, regular, brands), Michroma, JetBrains Mono -->
+<link data-trunk rel="copy-dir" href="assets">
+<link data-trunk rel="copy-dir" href="../wallpaper-render/fonts" data-target-path="assets/gen">
+<link rel="icon" type="image/svg+xml" href="/app/assets/icon.svg">
+<link rel="stylesheet" href="/app/assets/fa/css/fontawesome.min.css">
+<link rel="stylesheet" href="/app/assets/fa/css/solid.min.css">
+<link rel="stylesheet" href="/app/assets/fa/css/regular.min.css">
+<link rel="stylesheet" href="/app/assets/fa/css/brands.min.css">
+<link rel="stylesheet" href="/app/assets/fonts/fonts.css">
+<link data-trunk rel="css" href="style.css">
+<link data-trunk rel="rust" data-wasm-opt="z" data-wasm-opt-params="--enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types --enable-multivalue" data-bin="studio-ui">
+</head>
+<body class="boot"></body>
+</html>

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="112" height="104" viewBox="4 4 112 104">
+<path d="M8 8 H112 L88 76 H8 Z" fill="#fff"/>
+<text x="17" y="54" font-family="Michroma" lengthAdjust="spacing" font-size="32" textLength="72" fill="#000">DS</text>
+<line x1="8" y1="100" x2="112" y2="100" stroke="#fff" stroke-width="10" stroke-dasharray="10 8"/>
+</svg>

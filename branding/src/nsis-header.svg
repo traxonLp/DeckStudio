@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="150" height="57" viewBox="0 0 150 57">
+<rect width="150" height="57" fill="#050505"/>
+<g transform="translate(14 22) scale(.2328)">
+<path d="M0 0 H236 L217 56 H0 Z" fill="#fff"/>
+<text x="18" y="43" font-family="Michroma" lengthAdjust="spacing" font-size="40" textLength="196" fill="#000">DECK</text>
+<text x="250" y="43" font-family="Michroma" lengthAdjust="spacing" font-size="40" textLength="271" fill="#fff">STUDIO</text>
+</g>
+</svg>

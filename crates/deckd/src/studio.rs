@@ -1,0 +1,1183 @@
+//! The core: config, device, current page, key presses, actions, profile auto switch.
+
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, SystemTime};
+
+use d200_hid::{Callbacks, D200, KeyView};
+use d200_proto::{self as p, KEYS, SMALL_BACKGROUND, SMALL_CLOCK, SMALL_STATS, SMALL_WINDOW, kname, parse_kname};
+use parking_lot::{Mutex, RwLock};
+use serde_json::{Map, Value, json};
+
+use crate::paths::Paths;
+use crate::plugins::PluginHost;
+use crate::wallpapers::{self as wp, Tiles};
+use crate::{actions as act, config, images, importer, market, win};
+
+pub fn now() -> f64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+/// Small window mode of our own (not a firmware mode): a clock drawn by Deck Studio, sent to the
+/// device as the wide key's background image (see clock.rs).
+pub const SMALL_OWN_CLOCK: i64 = 3;
+
+/// Is this the wide key's action for the own clock? Returns whether it shows seconds.
+fn own_clock(a: &Value) -> Option<bool> {
+    (a["type"] == "smallwindow" && int(&a["mode"]) == Some(SMALL_OWN_CLOCK))
+        .then(|| a["seconds"].as_bool().unwrap_or(false))
+}
+
+pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new().name(name.into()).spawn(f).expect("spawn thread");
+}
+
+#[derive(Debug)]
+pub enum ConfigError {
+    Conflict(u64),
+    Invalid(String),
+}
+
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ConfigError::Conflict(_) => f.write_str("conflict"),
+            ConfigError::Invalid(s) => f.write_str(s),
+        }
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+struct State {
+    cfg: Value,
+    profile: String,
+    page: String,
+    stack: Vec<String>,
+    auto_profile: Option<String>,
+    events: VecDeque<Value>,
+    seq: u64,
+    cfg_rev: u64,
+    devlog: VecDeque<Value>,
+    devseq: u64,
+    dirty: BTreeSet<String>,
+}
+
+type PngCacheKey = (PathBuf, Option<SystemTime>, bool);
+
+pub struct Studio {
+    pub paths: Paths,
+    st: Mutex<State>,
+    dev: RwLock<Option<Arc<D200>>>,
+    png_cache: Mutex<HashMap<PngCacheKey, Option<Vec<u8>>>>,
+    pub plugins: OnceLock<Arc<PluginHost>>,
+    pub updates: OnceLock<Arc<crate::updates::Updater>>,
+    save_gen: AtomicU64,
+    dirty_pending: AtomicBool,
+    pub blocked: AtomicBool,
+    pub paused: AtomicBool,
+    /// Called when the process should end (tray "Beenden", /api/shutdown, installer).
+    pub on_shutdown: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    pub warning: Mutex<Option<String>>,
+    /// latest event seq, for the UI's live connection (/api/live) to wake up
+    changes: tokio::sync::watch::Sender<u64>,
+    /// data sources of own displays
+    pub data: Arc<crate::datasrc::Hub>,
+}
+
+fn pages_of(cfg: &Value, profile: &str) -> Vec<String> {
+    cfg["profiles"][profile]["pages"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .unwrap_or_default()
+}
+
+pub fn sget<'a>(v: &'a Value, k: &str) -> &'a str {
+    v.get(k).and_then(Value::as_str).unwrap_or("")
+}
+
+/// (page_id, key, action) for every configured action.
+pub fn iter_actions(cfg: &Value) -> Vec<(String, String, Value)> {
+    let mut out = Vec::new();
+    for (pid, page) in cfg["pages"].as_object().into_iter().flatten() {
+        for (k, v) in page["keys"].as_object().into_iter().flatten() {
+            if let Some(a) = v.get("action").filter(|a| a.as_object().is_some_and(|o| !o.is_empty())) {
+                out.push((pid.clone(), k.clone(), a.clone()));
+            }
+        }
+    }
+    out
+}
+
+fn for_each_action_mut(cfg: &mut Value, mut f: impl FnMut(&mut Value)) {
+    for page in cfg["pages"].as_object_mut().into_iter().flatten().map(|(_, v)| v) {
+        for v in page["keys"].as_object_mut().into_iter().flatten().map(|(_, v)| v) {
+            if let Some(a) = v.get_mut("action").filter(|a| a.is_object()) {
+                f(a);
+            }
+        }
+    }
+}
+
+fn is_plugin(a: &Value) -> bool {
+    a["type"] == "plugin"
+}
+
+fn int(v: &Value) -> Option<i64> {
+    v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)).or_else(|| v.as_str()?.trim().parse().ok())
+}
+
+impl Studio {
+    pub fn new(paths: Paths) -> anyhow::Result<Arc<Studio>> {
+        paths.ensure()?;
+        let (cfg, warning) = config::load(&paths.config);
+        if let Some(w) = &warning {
+            tracing::warn!("{w}");
+        }
+        let profile = sget(&cfg, "default_profile").to_string();
+        let page = pages_of(&cfg, &profile).first().cloned().unwrap_or_default();
+        Ok(Arc::new(Studio {
+            paths,
+            st: Mutex::new(State {
+                cfg,
+                profile,
+                page,
+                stack: Vec::new(),
+                auto_profile: None,
+                events: VecDeque::new(),
+                seq: 0,
+                cfg_rev: 0,
+                devlog: VecDeque::new(),
+                devseq: 0,
+                dirty: BTreeSet::new(),
+            }),
+            dev: RwLock::new(None),
+            png_cache: Mutex::new(HashMap::new()),
+            plugins: OnceLock::new(),
+            updates: OnceLock::new(),
+            save_gen: AtomicU64::new(0),
+            dirty_pending: AtomicBool::new(false),
+            blocked: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+            on_shutdown: OnceLock::new(),
+            warning: Mutex::new(warning),
+            changes: tokio::sync::watch::Sender::new(0),
+            data: crate::datasrc::Hub::new(),
+        }))
+    }
+
+    pub fn start(self: &Arc<Self>) {
+        let s = self.clone();
+        spawn("device", move || s.device_loop());
+        let s = self.clone();
+        spawn("app-watch", move || s.app_watch());
+        let s = self.clone();
+        spawn("stats", move || s.stats_loop());
+        let s = self.clone();
+        spawn("clock", move || s.clock_loop());
+        self.data.start();
+    }
+
+    pub fn plugins(&self) -> Option<&Arc<PluginHost>> {
+        self.plugins.get()
+    }
+
+    pub fn dev(&self) -> Option<Arc<D200>> {
+        self.dev.read().clone()
+    }
+
+    pub fn log(&self, text: &str) {
+        tracing::info!("{text}");
+    }
+
+    /// log + event for the editor's log panel
+    pub fn log_ui(&self, text: &str) {
+        self.log(text);
+        self.emit("log", json!({"text": text}));
+    }
+
+    // ---------- config ----------
+    pub fn cfg(&self) -> Value {
+        self.st.lock().cfg.clone()
+    }
+
+    pub fn cfg_get(&self, f: impl FnOnce(&Value) -> Value) -> Value {
+        f(&self.st.lock().cfg)
+    }
+
+    fn save_now(&self) {
+        let cfg = self.st.lock().cfg.clone();
+        if let Err(e) = config::save(&self.paths.config, &cfg) {
+            tracing::error!("config.json speichern fehlgeschlagen: {e}");
+        }
+    }
+
+    /// Debounced save (plugin settings change often).
+    fn save_soon(self: &Arc<Self>) {
+        let generation = self.save_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let s = self.clone();
+        spawn("save", move || {
+            std::thread::sleep(Duration::from_millis(500));
+            if s.save_gen.load(Ordering::SeqCst) == generation {
+                s.save_now();
+            }
+        });
+    }
+
+    /// Write pending changes right away (logoff, shutdown, update).
+    pub fn flush(&self) {
+        self.save_gen.fetch_add(1, Ordering::SeqCst);
+        self.save_now();
+    }
+
+    pub fn set_config(
+        self: &Arc<Self>,
+        mut cfg: Value,
+        base: Option<u64>,
+        by: Option<String>,
+    ) -> Result<u64, ConfigError> {
+        config::validate(&cfg).map_err(ConfigError::Invalid)?;
+        let new_ids: BTreeSet<String> =
+            iter_actions(&cfg).iter().filter(|a| is_plugin(&a.2)).map(|a| sget(&a.2, "actionid").to_string()).collect();
+        let (rev, gone, brightness) = {
+            let mut s = self.st.lock();
+            if base.is_some_and(|b| b != s.cfg_rev) {
+                return Err(ConfigError::Conflict(s.cfg_rev));
+            }
+            // plugin settings are owned by the server (plugins/PIs write them) - never take the editor's stale copy
+            let params: HashMap<String, Value> = iter_actions(&s.cfg)
+                .into_iter()
+                .filter(|a| is_plugin(&a.2) && !sget(&a.2, "actionid").is_empty())
+                .map(|a| (sget(&a.2, "actionid").to_string(), a.2.get("param").cloned().unwrap_or(Value::Null)))
+                .collect();
+            for_each_action_mut(&mut cfg, |a| {
+                if let Some(p) = params.get(sget(a, "actionid")).filter(|_| is_plugin(a)) {
+                    a["param"] = p.clone();
+                }
+            });
+            let gone: Vec<Value> = iter_actions(&s.cfg)
+                .into_iter()
+                .filter(|a| is_plugin(&a.2) && !new_ids.contains(sget(&a.2, "actionid")))
+                .map(|a| a.2)
+                .collect();
+            let brightness = (s.cfg["brightness"] != cfg["brightness"]).then(|| int(&cfg["brightness"]).unwrap_or(80));
+            s.cfg = cfg;
+            s.cfg_rev += 1;
+            let rev = s.cfg_rev;
+            if s.cfg["profiles"].get(&s.profile).is_none() {
+                s.profile = sget(&s.cfg, "default_profile").to_string();
+                s.stack.clear();
+            }
+            let page_ok = s.cfg["pages"].get(&s.page).is_some_and(|pg| pg["profile"] == s.profile.as_str());
+            if !page_ok {
+                s.page = pages_of(&s.cfg, &s.profile).first().cloned().unwrap_or_default();
+            }
+            (rev, gone, brightness)
+        };
+        self.flush();
+        if let (Some(b), Some(d)) = (brightness, self.dev()) {
+            let _ = d.set_brightness(b);
+        }
+        if let Some(ph) = self.plugins().filter(|_| !gone.is_empty()) {
+            ph.removed(&gone);
+        }
+        self.emit("config", json!({"rev": rev, "by": by}));
+        self.render();
+        Ok(rev)
+    }
+
+    pub fn emit(&self, kind: &str, kw: Value) {
+        let mut s = self.st.lock();
+        s.seq += 1;
+        let mut e = json!({"seq": s.seq, "t": now(), "kind": kind});
+        if let (Some(e), Some(kw)) = (e.as_object_mut(), kw.as_object()) {
+            for (k, v) in kw {
+                e.insert(k.clone(), v.clone());
+            }
+        }
+        s.events.push_back(e);
+        while s.events.len() > 200 {
+            s.events.pop_front();
+        }
+        self.changes.send_replace(s.seq);
+    }
+
+    /// Wakes up when an event was added.
+    pub fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
+    pub fn trace(&self, dir: &str, cmd: Option<u16>, text: &str) {
+        let mut s = self.st.lock();
+        s.devseq += 1;
+        let row = json!({"seq": s.devseq, "t": now(), "dir": dir, "cmd": cmd.map(|c| format!("0x{c:04X}")),
+                         "text": text, "ka": cmd == Some(p::CMD_SMALL_WINDOW)});
+        s.devlog.push_back(row);
+        while s.devlog.len() > 600 {
+            s.devlog.pop_front();
+        }
+    }
+
+    pub fn devlog(&self, since: u64) -> Value {
+        let s = self.st.lock();
+        let rows: Vec<&Value> = s.devlog.iter().filter(|r| r["seq"].as_u64().unwrap_or(0) > since).collect();
+        json!({"rows": rows, "seq": s.devseq})
+    }
+
+    pub fn devlog_clear(&self) {
+        self.st.lock().devlog.clear();
+    }
+
+    // ---------- device ----------
+    fn device_loop(self: Arc<Self>) {
+        let mut warned = false;
+        loop {
+            let ulanzi = win::is_running("ulanzideck.exe");
+            let blocked = ulanzi || self.paused.load(Ordering::Relaxed);
+            self.blocked.store(ulanzi, Ordering::Relaxed);
+            let cur = self.dev();
+            if blocked {
+                if let Some(d) = cur {
+                    let why = if ulanzi { i18n::tr("Ulanzi Studio läuft") } else { i18n::tr("Pausiert") };
+                    self.log(&format!("{why} - gebe das D200 frei."));
+                    self.trace("warn", None, &i18n::trf!("{} – Gerät freigegeben", why));
+                    *self.dev.write() = None;
+                    d.close();
+                }
+            } else if cur.as_ref().is_none_or(|d| !d.alive()) {
+                if let Some(d) = cur {
+                    *self.dev.write() = None;
+                    d.close();
+                }
+                match self.open_device() {
+                    Ok(d) => {
+                        warned = false;
+                        let serial = d.serial.clone().unwrap_or_default();
+                        self.log(&format!("D200 verbunden ({serial})"));
+                        self.trace("in", None, &i18n::trf!("Verbunden · USB 2207:0019 · SN {}", serial));
+                        *self.dev.write() = Some(d.clone());
+                        self.emit("connected", json!({"serial": serial}));
+                        let (b, font) = {
+                            let s = self.st.lock();
+                            (
+                                int(&s.cfg["brightness"]).unwrap_or(80),
+                                s.cfg["font"].as_object().cloned().unwrap_or_default(),
+                            )
+                        };
+                        let _ = d.set_brightness(b);
+                        let _ = d.set_label_style(&font);
+                        self.render();
+                    }
+                    Err(e) => {
+                        if !warned {
+                            self.log(&format!("D200 nicht verfügbar: {e}"));
+                            warned = true;
+                        }
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    }
+
+    fn open_device(self: &Arc<Self>) -> d200_hid::Result<Arc<D200>> {
+        let (a, b, c) = (Arc::downgrade(self), Arc::downgrade(self), Arc::downgrade(self));
+        let cb = Callbacks {
+            on_button: Some(Box::new(move |k, down| {
+                if let Some(s) = a.upgrade() {
+                    s.on_button(k, down)
+                }
+            })),
+            on_info: Some(Box::new(move |i| {
+                if let Some(s) = b.upgrade() {
+                    s.emit("info", json!({"text": i}))
+                }
+            })),
+            log: Some(Box::new(|t| tracing::info!("{t}"))),
+            trace: Some(Box::new(move |d, cmd, t| {
+                if let Some(s) = c.upgrade() {
+                    s.trace(d, cmd, t)
+                }
+            })),
+        };
+        D200::open(cb).map(Arc::new)
+    }
+
+    /// Own clock: redraw the wide key at every full minute (or second) while the page shows it, and when
+    /// one of its data sources has something new.
+    fn clock_loop(self: Arc<Self>) {
+        use chrono::Timelike;
+        let key = kname(SMALL_WINDOW.0, SMALL_WINDOW.1);
+        let mut data_ver = self.data.version();
+        loop {
+            let ms = u64::from(chrono::Local::now().timestamp_subsec_millis()).min(999);
+            std::thread::sleep(Duration::from_millis(1000 - ms + 20));
+            let v = self.data.version();
+            let new_data = std::mem::replace(&mut data_ver, v) != v;
+            let seconds = own_clock(self.page_keys(None).get(&key).map_or(&Value::Null, |k| &k["action"]));
+            let due = seconds.is_some_and(|s| s || new_data || chrono::Local::now().second() == 0);
+            if due && self.dev().is_some() {
+                self.st.lock().dirty.insert(key.clone());
+                self.flush_dirty();
+            }
+        }
+    }
+
+    /// The own clock for this wide-key action, as of now. A broken own design falls back to the
+    /// built-in one (and is logged once, not every second).
+    fn own_clock_png(&self, a: &Value, seconds: bool) -> Option<Vec<u8>> {
+        static LAST_BAD: Mutex<u64> = Mutex::new(0);
+        static LAST_BAD_SOURCES: Mutex<String> = Mutex::new(String::new());
+        let en = i18n::get() == i18n::Lang::En;
+        let now = chrono::Local::now();
+        let tpl = a["svg"].as_str().filter(|t| !t.trim().is_empty());
+        let (defs, bad) = crate::datasrc::parse_sources(&a["sources"]);
+        let bad = bad.join("; ");
+        if *LAST_BAD_SOURCES.lock() != bad {
+            if !bad.is_empty() {
+                self.log(&format!("Datenquellen: {bad}"));
+            }
+            *LAST_BAD_SOURCES.lock() = bad;
+        }
+        let empty = serde_json::Map::new();
+        let settings = a["settings"].as_object().unwrap_or(&empty);
+        let mut data = self.data.values(&defs, settings);
+        for (k, v) in settings {
+            data.insert(format!("setting.{k}"), v.clone());
+        }
+        crate::clock::png(tpl, &now, seconds, en, &data)
+            .or_else(|e| {
+                let h = tpl.map_or(0, |t| {
+                    use std::hash::{Hash, Hasher};
+                    let mut hs = std::collections::hash_map::DefaultHasher::new();
+                    t.hash(&mut hs);
+                    hs.finish() | 1
+                });
+                if std::mem::replace(&mut *LAST_BAD.lock(), h) != h {
+                    self.log(&format!("Eigenes Uhr-Design nicht lesbar, zeige Standard: {e}"));
+                }
+                crate::clock::png(None, &now, seconds, en, &data)
+            })
+            .ok()
+    }
+
+    /// The own clock of a page's wide key (editor preview).
+    pub fn clock_preview(&self, page_id: &str) -> Option<Vec<u8>> {
+        let keys = self.page_keys(Some(page_id));
+        let a = &keys.get(&kname(SMALL_WINDOW.0, SMALL_WINDOW.1))?["action"];
+        self.own_clock_png(a, own_clock(a)?)
+    }
+
+    fn stats_loop(self: Arc<Self>) {
+        let mut cpu = win::CpuMeter::new();
+        cpu.sample();
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+            let c = cpu.sample();
+            if let Some(d) = self.dev() {
+                let m = win::memory_load();
+                d.update_small(|s| {
+                    if let Some(c) = c {
+                        s.cpu = c;
+                    }
+                    if let Some(m) = m {
+                        s.mem = m;
+                    }
+                });
+            }
+        }
+    }
+
+    pub fn icon_png(&self, name: Option<&str>, wide: bool) -> Option<Vec<u8>> {
+        let name = name.filter(|n| !n.is_empty())?;
+        let base = std::path::Path::new(name).file_name()?;
+        let path = self.paths.icons.join(base);
+        let meta = std::fs::metadata(&path).ok().filter(|m| m.is_file())?;
+        let key = (path.clone(), meta.modified().ok(), wide);
+        if let Some(v) = self.png_cache.lock().get(&key) {
+            return v.clone();
+        }
+        // go by the content, not the extension: Ulanzi profiles contain SVGs and JPEGs saved as .png
+        // animated GIFs and WebPs stay animated (the device plays them), everything else becomes PNG
+        let png = std::fs::read(&path).ok().and_then(|data| {
+            if images::is_svg(&data) {
+                images::render_image(&data, images::ICON)
+            } else if wide && crate::anim::is_animated_webp(&data) {
+                crate::anim::key_webp(&data, |_, _| true, crate::anim::WEBP_MAX_WIDE, image::RgbaImage::clone).ok()
+            } else if wide && images::is_animated_gif(&data) {
+                images::key_gif(&data, |_, _| true, images::GIF_MAX_WIDE, image::RgbaImage::clone).ok()
+            } else if wide {
+                if data.starts_with(b"\x89PNG\r\n\x1a\n") { Some(data) } else { images::as_png(&data).ok() }
+            } else {
+                images::to_key_image(&data, images::ICON).ok()
+            }
+        });
+        if png.is_none() {
+            // one unreadable icon must not stop the whole page from being sent
+            self.log(&format!("Icon nicht lesbar, Taste bleibt ohne Bild: {}", base.to_string_lossy()));
+        }
+        let mut c = self.png_cache.lock();
+        if c.len() > 2000 {
+            c.clear();
+        }
+        c.insert(key, png.clone());
+        png
+    }
+
+    pub fn page_keys(&self, page_id: Option<&str>) -> Map<String, Value> {
+        let s = self.st.lock();
+        let pid = page_id.unwrap_or(&s.page).to_string();
+        s.cfg["pages"][&pid]["keys"].as_object().cloned().unwrap_or_default()
+    }
+
+    fn key_view(&self, k: &Value, c: u8, r: u8) -> KeyView {
+        let a = k.get("action").cloned().unwrap_or(Value::Null);
+        let mut png = self.icon_png(k.get("icon").and_then(Value::as_str), (c, r) == SMALL_WINDOW);
+        let mut text = sget(k, "text").to_string();
+        if is_plugin(&a) && self.plugins().is_some() {
+            (png, text) = self.plugin_visual(k, &a, png, text);
+        }
+        if let Some(seconds) = own_clock(&a).filter(|_| (c, r) == SMALL_WINDOW) {
+            png = self.own_clock_png(&a, seconds);
+        }
+        KeyView { png, text, font: k.get("font").and_then(Value::as_object).cloned() }
+    }
+
+    /// Send the current page to the device.
+    pub fn render(&self) {
+        let Some(dev) = self.dev() else { return };
+        let (keys, idx, n, font) = {
+            let s = self.st.lock();
+            let pages = pages_of(&s.cfg, &s.profile);
+            let idx = pages.iter().position(|x| *x == s.page).unwrap_or(0);
+            let keys = s.cfg["pages"][&s.page]["keys"].as_object().cloned().unwrap_or_default();
+            (keys, idx, pages.len(), s.cfg["font"].as_object().cloned())
+        };
+        let mut out = Vec::new();
+        let mut small_mode = SMALL_CLOCK;
+        for &(c, r) in &KEYS {
+            let k = keys.get(&kname(c, r)).cloned().unwrap_or_else(|| json!({}));
+            let a = k.get("action").cloned().unwrap_or(Value::Null);
+            let mut v = self.key_view(&k, c, r);
+            if a["type"] == "page.indicator" {
+                v.text = format!("{}/{}", idx + 1, n);
+            }
+            if (c, r) == SMALL_WINDOW {
+                if own_clock(&a).is_some() {
+                    small_mode = SMALL_BACKGROUND;
+                } else if a["type"] == "smallwindow" {
+                    small_mode = int(&a["mode"]).unwrap_or(SMALL_CLOCK);
+                } else if k.get("icon").and_then(Value::as_str).is_some_and(|s| !s.is_empty()) {
+                    small_mode = SMALL_BACKGROUND;
+                }
+            }
+            out.push(((c, r), v));
+        }
+        self.sync_plugins(&keys);
+        dev.update_small(|s| s.mode = small_mode);
+        match dev.set_page(&out, font.as_ref(), false) {
+            Ok(n) => {
+                let page = self.st.lock().page.clone();
+                self.emit("render", json!({"page": page, "bytes": n}));
+            }
+            Err(e) => self.log(&format!("Senden fehlgeschlagen: {e}")),
+        }
+    }
+
+    // ---------- plugins ----------
+    fn plugin_visual(&self, k: &Value, a: &Value, png: Option<Vec<u8>>, text: String) -> (Option<Vec<u8>>, String) {
+        let Some(ph) = self.plugins() else { return (png, text) };
+        if k["keep_icon"].as_bool().unwrap_or(false) {
+            // the key keeps its own image and text (e.g. a wallpaper tile); the plugin only acts
+            return (png, text);
+        }
+        let ap = ph.appearance(a);
+        let icons = k.get("icons").and_then(Value::as_array).cloned().unwrap_or_default();
+        let state_icon = (ap.state > 0)
+            .then(|| icons.get(ap.state as usize))
+            .flatten()
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        let png = if ap.png.is_some() {
+            ap.png
+        } else if let Some(ic) = state_icon {
+            self.icon_png(Some(ic), false)
+        } else if ap.state > 0 || png.is_none() {
+            ap.default.or(png)
+        } else {
+            png
+        };
+        (png, ap.text.unwrap_or(text))
+    }
+
+    fn sync_plugins(&self, keys: &Map<String, Value>) {
+        if let Some(ph) = self.plugins() {
+            let acts: Vec<(String, Value)> = keys
+                .iter()
+                .filter_map(|(k, v)| {
+                    let a = v.get("action")?;
+                    (is_plugin(a) && !sget(a, "actionid").is_empty()).then(|| (k.clone(), a.clone()))
+                })
+                .collect();
+            ph.on_page(&acts);
+        }
+    }
+
+    /// A plugin (re)connected: replay add/setactive for the visible page.
+    pub fn refresh_plugins(&self) {
+        self.sync_plugins(&self.page_keys(None));
+    }
+
+    pub fn find_action(&self, actionid: &str) -> Option<(String, String, Value)> {
+        iter_actions(&self.st.lock().cfg).into_iter().find(|a| sget(&a.2, "actionid") == actionid)
+    }
+
+    /// actionid of the only key that uses this plugin action, if exactly one does.
+    pub fn sole_instance(&self, action_uuid: &str) -> Option<String> {
+        let all = iter_actions(&self.st.lock().cfg);
+        let mut ids = all.iter().filter(|a| is_plugin(&a.2) && sget(&a.2, "plugin") == action_uuid);
+        let one = ids.next()?;
+        ids.next().is_none().then(|| sget(&one.2, "actionid").to_string()).filter(|a| !a.is_empty())
+    }
+
+    pub fn set_action_param(self: &Arc<Self>, actionid: &str, param: Value) {
+        let mut found = false;
+        {
+            let mut s = self.st.lock();
+            for_each_action_mut(&mut s.cfg, |a| {
+                if !found && sget(a, "actionid") == actionid {
+                    a["param"] = param.clone();
+                    found = true;
+                }
+            });
+        }
+        if found {
+            self.emit("param", json!({"actionid": actionid}));
+            self.save_soon();
+        }
+    }
+
+    pub fn plugin_key_changed(self: &Arc<Self>, actionid: &str) {
+        let Some((page, key, _)) = self.find_action(actionid) else { return };
+        {
+            let mut s = self.st.lock();
+            if page != s.page {
+                return;
+            }
+            s.dirty.insert(key.clone());
+        }
+        if !self.dirty_pending.swap(true, Ordering::SeqCst) {
+            let s = self.clone();
+            spawn("flush-dirty", move || {
+                std::thread::sleep(Duration::from_millis(120));
+                s.flush_dirty();
+            });
+        }
+        self.emit("plugin_key", json!({"key": key}));
+    }
+
+    fn flush_dirty(&self) {
+        let (dirty, keys, font, partial) = {
+            let mut s = self.st.lock();
+            self.dirty_pending.store(false, Ordering::SeqCst);
+            let d = std::mem::take(&mut s.dirty);
+            let keys = s.cfg["pages"][&s.page]["keys"].as_object().cloned().unwrap_or_default();
+            (d, keys, s.cfg["font"].as_object().cloned(), s.cfg["partial_updates"].as_bool().unwrap_or(true))
+        };
+        let Some(dev) = self.dev() else { return };
+        if dirty.is_empty() {
+            return;
+        }
+        if !partial {
+            self.render();
+            return;
+        }
+        let out: Vec<_> = dirty
+            .iter()
+            .filter_map(|key| {
+                let (c, r) = parse_kname(key)?;
+                let k = keys.get(key).cloned().unwrap_or_else(|| json!({}));
+                Some(((c, r), self.key_view(&k, c, r)))
+            })
+            .collect();
+        if let Err(e) = dev.set_page(&out, font.as_ref(), true) {
+            self.log(&format!("Plugin-Update fehlgeschlagen: {e}"));
+        }
+    }
+
+    /// PNG of a plugin key as the device would show it (for the editor preview).
+    pub fn plugin_visual_for_ui(&self, page_id: &str, key: &str) -> Option<Vec<u8>> {
+        let k = self.page_keys(Some(page_id)).get(key).cloned()?;
+        let a = k.get("action").cloned()?;
+        if !is_plugin(&a) {
+            return None;
+        }
+        self.plugins()?;
+        let icon = self.icon_png(k.get("icon").and_then(Value::as_str), false);
+        self.plugin_visual(&k, &a, icon, String::new()).0
+    }
+
+    // ---------- navigation ----------
+    pub fn goto(&self, profile: Option<&str>, page: Option<&str>, folder: bool) {
+        let (pr, pg) = {
+            let mut s = self.st.lock();
+            let mut page = page.filter(|p| !p.is_empty()).map(str::to_string);
+            if let Some(profile) = profile.filter(|p| !p.is_empty())
+                && s.cfg["profiles"].get(profile).is_some()
+                && profile != s.profile
+            {
+                s.profile = profile.to_string();
+                s.stack.clear();
+                if page.is_none() {
+                    page = pages_of(&s.cfg, profile).first().cloned();
+                }
+            }
+            if let Some(page) = page.filter(|p| s.cfg["pages"].get(p).is_some()) {
+                if folder {
+                    let cur = s.page.clone();
+                    s.stack.push(cur);
+                }
+                s.page = page;
+            }
+            (s.profile.clone(), s.page.clone())
+        };
+        self.emit("page", json!({"profile": pr, "page": pg}));
+        self.render();
+    }
+
+    pub fn step_page(&self, d: i64) {
+        let nxt = {
+            let mut s = self.st.lock();
+            let pages = pages_of(&s.cfg, &s.profile);
+            if pages.is_empty() {
+                return;
+            }
+            let cur = s.stack.first().cloned().unwrap_or_else(|| s.page.clone());
+            let i = pages.iter().position(|x| *x == cur).unwrap_or(0) as i64;
+            s.stack.clear();
+            pages[(i + d).rem_euclid(pages.len() as i64) as usize].clone()
+        };
+        self.goto(None, Some(&nxt), false);
+    }
+
+    pub fn back(&self) {
+        let prev = self.st.lock().stack.pop();
+        if let Some(prev) = prev {
+            self.goto(None, Some(&prev), false);
+        }
+    }
+
+    // ---------- buttons ----------
+    fn on_button(self: &Arc<Self>, key: (u8, u8), pressed: bool) {
+        let k = kname(key.0, key.1);
+        self.emit("button", json!({"key": k, "pressed": pressed}));
+        let a = self.page_keys(None).get(&k).and_then(|v| v.get("action").cloned()).unwrap_or(Value::Null);
+        if is_plugin(&a) {
+            if let Some(ph) = self.plugins().filter(|_| !sget(&a, "actionid").is_empty()) {
+                ph.key_event(&k, &a, pressed);
+            }
+        } else if pressed {
+            self.press(&k);
+        }
+    }
+
+    pub fn press(self: &Arc<Self>, key: &str) {
+        let a = self.page_keys(None).get(key).and_then(|v| v.get("action").cloned()).unwrap_or(Value::Null);
+        if is_plugin(&a) {
+            if let Some(ph) = self.plugins().filter(|_| !sget(&a, "actionid").is_empty()).cloned() {
+                ph.key_event(key, &a, true);
+                let key = key.to_string();
+                spawn("plugin-keyup", move || {
+                    std::thread::sleep(Duration::from_millis(150));
+                    ph.key_event(&key, &a, false);
+                });
+            }
+            return;
+        }
+        let s = self.clone();
+        spawn("action", move || s.run_action(&a));
+    }
+
+    pub fn run_action(self: &Arc<Self>, a: &Value) {
+        let t = sget(a, "type").to_string();
+        let r: Result<(), String> = (|| {
+            match t.as_str() {
+                "hotkey" => act::hotkey(sget(a, "keys"))?,
+                "open" => act::open_target(sget(a, "path"))?,
+                "website" => act::open_url(sget(a, "url"))?,
+                "text" => act::type_text(sget(a, "text"))?,
+                "command" => act::run_command(sget(a, "command"))?,
+                "page.next" => self.step_page(1),
+                "page.prev" => self.step_page(-1),
+                "page.back" => self.back(),
+                "folder" => self.goto(None, Some(sget(a, "page")), true),
+                "profile" => self.goto(Some(sget(a, "profile")), None, false),
+                "brightness" => {
+                    let v = int(&a["value"]).unwrap_or(10);
+                    let b = {
+                        let mut s = self.st.lock();
+                        let cur = int(&s.cfg["brightness"]).unwrap_or(80);
+                        let b = if a["mode"] == "set" { v } else { cur + v }.clamp(0, 100);
+                        s.cfg["brightness"] = json!(b);
+                        b
+                    };
+                    self.flush();
+                    if let Some(d) = self.dev() {
+                        d.set_brightness(b).map_err(|e| e.to_string())?;
+                    }
+                }
+                "multi" => {
+                    let delay = a["delay"].as_f64().or_else(|| a["delay"].as_str()?.parse().ok()).unwrap_or(0.1);
+                    for sub in a["actions"].as_array().into_iter().flatten() {
+                        self.run_action(sub);
+                        std::thread::sleep(Duration::from_secs_f64(delay.clamp(0.0, 60.0)));
+                    }
+                }
+                "smallwindow" if own_clock(a).is_none() => {
+                    // pressing the small window toggles clock <-> stats (not persisted)
+                    if let Some(d) = self.dev() {
+                        let m = if d.small().mode == SMALL_CLOCK { SMALL_STATS } else { SMALL_CLOCK };
+                        d.set_small_mode(m).map_err(|e| e.to_string())?;
+                    }
+                }
+                _ => {}
+            }
+            Ok(())
+        })();
+        match r {
+            Ok(()) => self.emit("action", json!({"type": t})),
+            Err(e) => {
+                self.log(&format!("Aktion {t} fehlgeschlagen: {e}"));
+                self.emit("error", json!({"text": format!("{t}: {e}")}));
+            }
+        }
+    }
+
+    // ---------- profile auto switch ----------
+    fn app_watch(self: Arc<Self>) {
+        let me = std::env::current_exe().ok();
+        let studio_exe = crate::paths::exe_dir().join("DeckStudio.exe");
+        let mut last = String::new();
+        loop {
+            std::thread::sleep(Duration::from_millis(800));
+            let Some(exe_path) = win::foreground_exe() else { continue };
+            if me.as_deref().is_some_and(|m| win::same_file(m, &exe_path)) || win::same_file(&studio_exe, &exe_path) {
+                continue;
+            }
+            let exe = exe_path.to_string_lossy().to_lowercase().replace('/', "\\");
+            // only react when the foreground app changes: a profile picked by hand stays,
+            // even while the bound app is still in front
+            if exe == last {
+                continue;
+            }
+            last = exe.clone();
+            let dir_of = |p: &str| p.rsplit_once('\\').map(|x| x.0.to_string()).unwrap_or_default();
+            let (matched, cur, auto, def) = {
+                let s = self.st.lock();
+                let mut m = None;
+                for (pid, pr) in s.cfg["profiles"].as_object().into_iter().flatten() {
+                    let app = sget(pr, "app").to_lowercase().replace('/', "\\");
+                    let app = app.split(" --").next().unwrap_or("").to_string();
+                    if !app.is_empty() && (exe == app || dir_of(&exe).starts_with(&dir_of(&app))) {
+                        m = Some((pid.clone(), sget(pr, "name").to_string()));
+                        break;
+                    }
+                }
+                (m, s.profile.clone(), s.auto_profile.clone(), sget(&s.cfg, "default_profile").to_string())
+            };
+            let base = exe_path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+            match matched {
+                Some((pid, name)) if pid != cur => {
+                    self.st.lock().auto_profile = Some(pid.clone());
+                    self.emit("log", json!({"text": i18n::trf!("Profil automatisch: {} ({} im Vordergrund)", name, base), "toast": true}));
+                    self.goto(Some(&pid), None, false);
+                }
+                None if auto.as_deref() == Some(cur.as_str()) => {
+                    self.st.lock().auto_profile = None;
+                    let name = self.cfg_get(|c| c["profiles"][&def]["name"].clone());
+                    let text = i18n::trf!("Profil automatisch zurück: {}", name.as_str().unwrap_or(""));
+                    self.emit("log", json!({"text": text, "toast": true}));
+                    self.goto(Some(&def), None, false);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // ---------- imports ----------
+    pub fn import_ulanzi(self: &Arc<Self>, data: Option<&[u8]>) -> anyhow::Result<Vec<String>> {
+        let mut cfg = self.cfg();
+        let ids = match data {
+            Some(d) => importer::import_ulanzi_file(&mut cfg, &self.paths.icons, d)?,
+            None => importer::import_ulanzi_folder(&mut cfg, &self.paths.icons, &importer::ulanzi_profiles())?,
+        };
+        self.set_config(cfg, None, None)?;
+        Ok(ids)
+    }
+
+    /// -> (keys set, {"frames", "fps", "kb"} if the picture is animated)
+    pub fn import_generator_zip(
+        self: &Arc<Self>,
+        data: &[u8],
+        page_id: &str,
+    ) -> anyhow::Result<(usize, Option<Value>)> {
+        let (mut tiles, proj) = wp::read_zip(data)?;
+        let animated = match &proj {
+            Some(p) => crate::anim::animate_tiles(&mut tiles, p)?,
+            None => None,
+        };
+        Ok((self.apply_tiles(&tiles, page_id, None)?, animated))
+    }
+
+    /// Tiles {key_XX_rRcC.png: png, or .webp: animated} -> icons of one page. Labels and actions of the keys stay.
+    /// wallpaper: library folder the tiles come from; the page remembers it, so an edit of it updates the page.
+    pub fn apply_tiles(
+        self: &Arc<Self>,
+        files: &Tiles,
+        page_id: &str,
+        wallpaper: Option<&str>,
+    ) -> anyhow::Result<usize> {
+        let mut cfg = self.cfg();
+        let page = cfg["pages"].get_mut(page_id).ok_or_else(|| anyhow::anyhow!(i18n::tr("Seite nicht gefunden")))?;
+        match wallpaper {
+            Some(w) => page["wallpaper"] = json!(w),
+            None => {
+                page.as_object_mut().map(|o| o.remove("wallpaper"));
+            }
+        }
+        if !page["keys"].is_object() {
+            page["keys"] = json!({});
+        }
+        let mut n = 0;
+        for (name, data) in files {
+            let Some((c, r)) = wp::key_of(name) else { continue };
+            let fname = images::save_icon(&self.paths.icons, data, (c, r) == SMALL_WINDOW)?;
+            let keys = page["keys"].as_object_mut().expect("keys object");
+            let k = keys.entry(kname(c, r)).or_insert_with(|| json!({}));
+            k["icon"] = json!(fname);
+            if (c, r) == SMALL_WINDOW {
+                k["action"] = json!({"type": "smallwindow", "mode": SMALL_BACKGROUND});
+            }
+            n += 1;
+        }
+        self.set_config(cfg, None, None)?;
+        Ok(n)
+    }
+
+    /// Into the library. With d (edited in the generator) the wallpaper is replaced and every page that uses
+    /// it gets the new tiles - except keys whose image was changed by hand since.
+    pub fn save_wallpaper(
+        self: &Arc<Self>,
+        files: &Tiles,
+        name: &str,
+        project: Option<&[u8]>,
+        d: Option<&str>,
+    ) -> anyhow::Result<Value> {
+        let root = &self.paths.wallpapers;
+        let Some(d) = d else { return wp::save(root, files, name, project, None) };
+        // by key, not file name: an edit may turn a still wallpaper into an animated one (.png -> .webp)
+        let icons = |tiles: &Tiles| -> HashMap<(u8, u8), String> {
+            tiles
+                .iter()
+                .filter_map(|(f, data)| {
+                    let k = wp::key_of(f)?;
+                    Some((k, images::save_icon(&self.paths.icons, data, k == SMALL_WINDOW).ok()?))
+                })
+                .collect()
+        };
+        let old = icons(&wp::load(root, d)?);
+        let mut res = wp::save(root, files, name, project, Some(d))?;
+        let new = icons(files);
+        let mut cfg = self.cfg();
+        let mut n = 0;
+        for pg in cfg["pages"].as_object_mut().into_iter().flatten().map(|(_, v)| v) {
+            if pg["wallpaper"] != d {
+                continue;
+            }
+            if !pg["keys"].is_object() {
+                pg["keys"] = json!({});
+            }
+            for &(c, r) in &KEYS {
+                let f = (c, r);
+                let kn = kname(c, r);
+                let mut k = pg["keys"].get(&kn).cloned().filter(Value::is_object).unwrap_or_else(|| json!({}));
+                let cur = k.get("icon").and_then(Value::as_str).map(str::to_string);
+                if cur.as_ref() != old.get(&f) || old.get(&f) == new.get(&f) {
+                    continue; // changed by hand since, or tile unchanged
+                }
+                match new.get(&f) {
+                    Some(x) => k["icon"] = json!(x),
+                    None => {
+                        k.as_object_mut().map(|o| o.remove("icon"));
+                    }
+                }
+                pg["keys"][&kn] = k;
+            }
+            n += 1;
+        }
+        if n > 0 {
+            self.set_config(cfg, None, None)?;
+        }
+        res["pages"] = json!(n);
+        Ok(res)
+    }
+
+    /// The icons of a page as wallpaper tiles (keys without an image are left out).
+    pub fn page_tiles(&self, page_id: &str) -> Tiles {
+        let keys = self.page_keys(Some(page_id));
+        let mut files = Tiles::new();
+        for &(c, r) in &KEYS {
+            let icon = keys.get(&kname(c, r)).and_then(|k| k.get("icon")).and_then(Value::as_str);
+            if let Some(png) = self.icon_png(icon, (c, r) == SMALL_WINDOW) {
+                files.insert(wp::tile_name(c, r, &png), png);
+            }
+        }
+        files
+    }
+
+    pub fn save_icon(&self, data: &[u8], crop_wide: bool) -> anyhow::Result<String> {
+        images::save_icon(&self.paths.icons, data, crop_wide)
+    }
+
+    // ---------- marketplace ----------
+    /// {"plugins": {uuid: version}, "icons": [item ids], "profiles": [item ids]}
+    pub fn installed_market(&self) -> Value {
+        let mut plugins = Map::new();
+        if let Some(ph) = self.plugins() {
+            for (u, v) in ph.versions() {
+                plugins.insert(u, v);
+            }
+        }
+        let mut icons = Vec::new();
+        for e in std::fs::read_dir(&self.paths.iconpacks).into_iter().flatten().flatten() {
+            let meta =
+                std::fs::read(e.path().join("meta.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+            if let Some(m) = meta {
+                icons.push(m["id"].clone());
+            }
+        }
+        let profiles = self.cfg_get(|c| c.get("market_profiles").cloned().unwrap_or_else(|| json!([])));
+        json!({"plugins": plugins, "icons": icons, "profiles": profiles})
+    }
+
+    pub fn market_install(self: &Arc<Self>, id: i64) -> anyhow::Result<Value> {
+        let it = market::item(id)?;
+        let data = market::download(id)?;
+        match it["kind"].as_str() {
+            Some("plugin") => {
+                let ph = self.plugins().ok_or_else(|| anyhow::anyhow!(i18n::tr("Plugin-Host läuft nicht")))?;
+                let (name, version) = ph.install_zip(&data, it["uuid"].as_str())?;
+                self.log(&format!("Plugin installiert: {name} {version}"));
+                Ok(json!({"ok": true, "kind": "plugin", "name": name}))
+            }
+            Some("profile") => {
+                let ids = self.import_ulanzi(Some(&data))?;
+                {
+                    let mut s = self.st.lock();
+                    if !s.cfg["market_profiles"].is_array() {
+                        s.cfg["market_profiles"] = json!([]);
+                    }
+                    s.cfg["market_profiles"].as_array_mut().expect("array").push(json!(id));
+                }
+                self.flush();
+                Ok(json!({"ok": true, "kind": "profile", "profiles": ids}))
+            }
+            Some("icons") => {
+                let name = it["name"].as_str().unwrap_or("icons");
+                let safe: String = name
+                    .chars()
+                    .map(|c| if c.is_alphanumeric() || "_- ".contains(c) { c } else { '_' })
+                    .take(40)
+                    .collect();
+                let safe = Some(safe.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| "icons".into());
+                let n = market::extract_icon_pack(
+                    &data,
+                    &self.paths.iconpacks.join(format!("{id}-{safe}")),
+                    &json!({"id": id, "name": name, "author": it["author"]}),
+                )?;
+                Ok(json!({"ok": true, "kind": "icons", "count": n}))
+            }
+            _ => anyhow::bail!(i18n::tr("Unbekannter Typ")),
+        }
+    }
+
+    pub fn iconpacks(&self) -> Value {
+        let mut dirs: Vec<_> =
+            std::fs::read_dir(&self.paths.iconpacks).into_iter().flatten().flatten().map(|e| e.file_name()).collect();
+        dirs.sort();
+        let mut out = Vec::new();
+        for d in dirs {
+            let path = self.paths.iconpacks.join(&d);
+            let meta =
+                std::fs::read(path.join("meta.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+            let Some(meta) = meta else { continue };
+            let d = d.to_string_lossy().into_owned();
+            let mut files: Vec<String> = std::fs::read_dir(&path)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|f| market::IMG.iter().any(|e| f.to_lowercase().ends_with(e)))
+                .collect();
+            files.sort();
+            let icons: Vec<String> = files.iter().map(|f| format!("{d}/{f}")).collect();
+            out.push(json!({"name": meta.get("name").cloned().unwrap_or_else(|| json!(d)), "dir": d, "icons": icons}));
+        }
+        Value::Array(out)
+    }
+
+    pub fn state(&self, since: u64) -> Value {
+        self.state_with(since, true)
+    }
+
+    /// State and the events after `since`; the (large) config only `with_config`.
+    pub fn state_with(&self, since: u64, with_config: bool) -> Value {
+        let dev = self.dev();
+        let small = dev.as_ref().map(|d| {
+            let m = d.small();
+            json!({"mode": m.mode, "cpu": m.cpu, "mem": m.mem, "gpu": m.gpu})
+        });
+        let s = self.st.lock();
+        let events: Vec<&Value> = s.events.iter().filter(|e| e["seq"].as_u64().unwrap_or(0) > since).collect();
+        json!({
+            "connected": dev.as_ref().is_some_and(|d| d.alive()), "serial": dev.as_ref().and_then(|d| d.serial.clone()),
+            "blocked": self.blocked.load(Ordering::Relaxed), "paused": self.paused.load(Ordering::Relaxed),
+            "profile": s.profile, "page": s.page, "stack": s.stack,
+            "config": if with_config { s.cfg.clone() } else { Value::Null }, "rev": s.cfg_rev,
+            "events": events, "seq": s.seq, "small": small,
+        })
+    }
+
+    pub fn about(&self) -> Value {
+        let dev = self.dev();
+        json!({"version": crate::VERSION, "data": self.paths.data.to_string_lossy(), "language": i18n::get().code(),
+               "connected": dev.as_ref().is_some_and(|d| d.alive()), "serial": dev.as_ref().and_then(|d| d.serial.clone()),
+               "blocked": self.blocked.load(Ordering::Relaxed), "paused": self.paused.load(Ordering::Relaxed),
+               "info": dev.and_then(|d| d.info()), "warning": *self.warning.lock()})
+    }
+
+    pub fn set_paused(&self, on: bool) {
+        self.paused.store(on, Ordering::Relaxed);
+        self.emit("paused", json!({"paused": on}));
+    }
+
+    /// Save, stop plugins, release the device. Safe to call more than once.
+    pub fn stop(&self) {
+        self.flush();
+        if let Some(ph) = self.plugins() {
+            ph.stop_all();
+        }
+        if let Some(d) = self.dev.write().take() {
+            d.close();
+        }
+    }
+
+    pub fn shutdown(&self) {
+        self.stop();
+        if let Some(f) = self.on_shutdown.get() {
+            f();
+        }
+    }
+}

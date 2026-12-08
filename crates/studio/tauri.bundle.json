@@ -1,0 +1,6 @@
+{
+  "bundle": {
+    "externalBin": ["binaries/deckd"],
+    "resources": { "resources/node/": "node/" }
+  }
+}

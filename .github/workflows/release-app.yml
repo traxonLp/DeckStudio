@@ -1,0 +1,100 @@
+# Deck Studio 2 (Rust): push a tag like v2.0.0 -> installer build, install/uninstall test, GitHub release with
+# DeckStudio-Setup.exe (own setup window around the NSIS installer; the download for new installs:
+# releases/latest/download/DeckStudio-Setup.exe) and its .sig (deckd's self-update needs both).
+# The tag must match [workspace.package] version in Cargo.toml. Versions with "-" (2.0.0-alpha.1) become
+# pre-releases, so Deck Studio 1.x (which looks at releases/latest) does not see them.
+# Run by hand (workflow_dispatch) or on a push to main it only builds and tests; the installer is kept as an artifact.
+# The push runs keep main's caches warm: a run on a tag may only read caches of its own tag and of main, so without
+# them every release built all dependencies and both tools from scratch.
+#
+# Secrets: TAURI_SIGNING_PRIVATE_KEY (content of the key file), TAURI_SIGNING_PRIVATE_KEY_PASSWORD (may be empty).
+name: Release App
+on:
+  push:
+    tags: ["v2.*"]
+    branches: [main]
+  workflow_dispatch:
+# one run per ref at a time: a later push waits and then starts from the cache the earlier one saved
+concurrency:
+  group: release-app-${{ github.ref }}
+  cancel-in-progress: false
+permissions:
+  contents: write
+jobs:
+  installer:
+    runs-on: windows-latest
+    steps:
+      # actions/checkout cannot fetch from SHA-256 repositories (like this one), so fetch by hand
+      - name: Checkout
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$AUTH"
+          REF="$GITHUB_SHA"; [ "$GITHUB_REF_TYPE" = tag ] && REF="refs/tags/${GITHUB_REF_NAME}"
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth 1 origin "$REF"
+          git checkout -q FETCH_HEAD
+      - name: Check version
+        shell: bash
+        run: |
+          V=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "v$V" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME passt nicht zu Cargo.toml ($V)"; exit 1
+          fi
+          echo "V=$V" >> "$GITHUB_ENV"
+      - name: Toolchain
+        shell: bash
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      # the tools get their own cache, keyed by their versions: rust-cache's key follows Cargo.lock, which changes
+      # with every release, and building both from source takes over half an hour
+      - name: Tool versions
+        shell: bash
+        run: |
+          echo "TAURI_CLI=2.13.0" >> "$GITHUB_ENV"
+          echo "TRUNK=0.22.2" >> "$GITHUB_ENV"
+          cygpath -w "$HOME/.tools/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.tools
+          key: tools-${{ runner.os }}-tauri-${{ env.TAURI_CLI }}-trunk-${{ env.TRUNK }}
+      - name: Tauri CLI, trunk
+        shell: bash
+        run: |
+          # look in ~/.tools itself: a copy elsewhere on PATH would leave the cache empty under its fixed key
+          [ -x ~/.tools/bin/cargo-tauri.exe ] || cargo install tauri-cli --version "=$TAURI_CLI" --locked --root ~/.tools
+          [ -x ~/.tools/bin/trunk.exe ] || cargo install trunk --version "=$TRUNK" --locked --root ~/.tools
+          command -v cargo-tauri trunk && cargo tauri --version && trunk --version
+      - name: Test
+        run: cargo test --workspace --locked
+      - name: Build installer
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: ./tools/build-installer.ps1
+      # DeckStudio-Setup.exe /S: no window, the NSIS installer inside runs silently, its exit code comes back
+      - name: Install / uninstall test
+        run: ./tests/installer-smoke.ps1 dist\DeckStudio-Setup.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DeckStudio-${{ env.V }}
+          path: dist/DeckStudio-Setup.exe*
+          retention-days: 14
+      - name: Publish
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          FILES=(dist/DeckStudio-Setup.exe dist/DeckStudio-Setup.exe.sig)
+          test -f "${FILES[0]}" || { echo "DeckStudio-Setup.exe fehlt"; exit 1; }
+          test -f "${FILES[1]}" || { echo "Ohne Signatur kein Release"; exit 1; }
+          PRE=""; case "$V" in *-*) PRE="--prerelease";; esac
+          if gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${FILES[@]}" --clobber -R "$GITHUB_REPOSITORY"
+          else
+            gh release create "$GITHUB_REF_NAME" "${FILES[@]}" -R "$GITHUB_REPOSITORY" --title "Deck Studio $V" --generate-notes $PRE
+          fi

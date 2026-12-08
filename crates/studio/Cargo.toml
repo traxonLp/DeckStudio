@@ -1,0 +1,24 @@
+[package]
+name = "studio"
+description = "Deck Studio app window: shows the UI that deckd serves, starts deckd if it is not running"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "DeckStudio"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-single-instance = "2"
+serde_json.workspace = true
+i18n.workspace = true
+open = "5"
+winreg = "0.52"
+# the window outline (frameless window, cut top-right corner); same version as tauri uses
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi"] }

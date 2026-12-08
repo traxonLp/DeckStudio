@@ -1,0 +1,18 @@
+<!--
+  Fresh Windows in Windows Sandbox: installs Deck Studio from dist\ and runs the installer test.
+  Build first (tools\build-installer.ps1), then double-click this file. Needs the "Windows Sandbox" feature.
+  The repo is mapped read-only to C:\deck; the setup is copied out so the installer can run normally.
+  HostFolder must be absolute: set it to where the repo lives on your PC before use.
+-->
+<Configuration>
+  <MappedFolders>
+    <MappedFolder>
+      <HostFolder>C:\path\to\StreamDeck-Wallpaper-Generator</HostFolder>
+      <SandboxFolder>C:\deck</SandboxFolder>
+      <ReadOnly>true</ReadOnly>
+    </MappedFolder>
+  </MappedFolders>
+  <LogonCommand>
+    <Command>powershell -NoExit -ExecutionPolicy Bypass -Command "Copy-Item C:\deck\dist\DeckStudio-Setup.exe $env:TEMP; &amp; C:\deck\tests\installer-smoke.ps1 (Join-Path $env:TEMP 'DeckStudio-Setup.exe')"</Command>
+  </LogonCommand>
+</Configuration>

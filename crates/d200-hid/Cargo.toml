@@ -1,0 +1,14 @@
+[package]
+name = "d200-hid"
+description = "Ulanzi D200 driver over USB-HID"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+d200-proto.workspace = true
+serde_json.workspace = true
+parking_lot.workspace = true
+chrono.workspace = true
+hidapi = "2.6"

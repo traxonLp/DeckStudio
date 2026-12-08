@@ -1,0 +1,12 @@
+deck_data/
+.claude/
+target/
+dist/
+crates/studio/gen/
+crates/studio/binaries/
+crates/studio/resources/
+crates/studio-ui/dist/
+
+# Planning and internal notes (stay local)
+docs/
+*PLAN*.md

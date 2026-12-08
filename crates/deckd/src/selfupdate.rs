@@ -1,0 +1,394 @@
+//! Deck Studio updates itself from the GitHub releases of [`REPO`].
+//!
+//! A release carries one installer, [`ASSET`] (the setup window from crates/setup with the NSIS installer inside),
+//! and its minisign signature (`.sig`, made by the Tauri signer); the version is the release tag.
+//! Installing an update: download setup + signature -> check GitHub's SHA-256 and the signature against the
+//! public key built into deckd -> keep the setup of the running version as `updates/previous-setup.exe` (for
+//! the rollback) -> write `updates/pending.json` -> start the setup passively (`/P`: its window shows the
+//! progress, no click needed). The NSIS installer's hooks stop deckd, replace the program files and start deckd
+//! again. User data is never touched.
+//!
+//! If the new version keeps crashing right after the update, the supervisor runs previous-setup.exe.
+
+use std::io::{Read, Write};
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use anyhow::{anyhow, bail};
+use base64::Engine;
+use parking_lot::Mutex;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::paths::Paths;
+use crate::updates::newer;
+use crate::{VERSION, win};
+
+pub const REPO: &str = "traxonLp/DeckStudio";
+/// The installer in every release (`releases/latest/download/DeckStudio-Setup.exe` is the download link).
+pub const ASSET: &str = "DeckStudio-Setup.exe";
+const API: &str = "https://api.github.com";
+
+/// Public key of the update signing key pair (minisign, base64 as the Tauri signer prints it).
+/// Set at build time; a build without it can check for updates but refuses to install them.
+pub fn public_key() -> Option<&'static str> {
+    option_env!("DECKSTUDIO_UPDATE_PUBKEY").or_else(|| {
+        let k = include_str!("../update-key.pub").trim();
+        (!k.is_empty()).then_some(k)
+    })
+}
+
+fn client() -> &'static reqwest::blocking::Client {
+    static C: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+    C.get_or_init(|| {
+        reqwest::blocking::Client::builder()
+            .user_agent(concat!("DeckStudio/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(Duration::from_secs(20))
+            // redirects are followed by hand, so every hop is checked for HTTPS
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("http client")
+    })
+}
+
+fn open(url: &str, accept: &str, timeout: Duration) -> anyhow::Result<reqwest::blocking::Response> {
+    let mut url = url::Url::parse(url)?;
+    for _ in 0..6 {
+        if url.scheme() != "https" {
+            bail!("Nur HTTPS erlaubt: {url}");
+        }
+        let mut req = client().get(url.clone()).header("Accept", accept).timeout(timeout);
+        if url.host_str() == Some("api.github.com") {
+            req = req.header("X-GitHub-Api-Version", "2022-11-28");
+        }
+        let r = req.send()?;
+        if r.status().is_redirection() {
+            let loc = r
+                .headers()
+                .get("location")
+                .and_then(|l| l.to_str().ok())
+                .ok_or_else(|| anyhow!(i18n::tr("Weiterleitung ohne Ziel")))?;
+            url = url.join(loc)?;
+            continue;
+        }
+        let code = r.status().as_u16();
+        if code == 404 {
+            bail!(i18n::trf!("Kein Release in {} gefunden", REPO));
+        }
+        if matches!(code, 401 | 403 | 429) {
+            bail!(i18n::trf!("GitHub lehnt ab (HTTP {}): Abfragelimit erreicht", code));
+        }
+        return Ok(r.error_for_status()?);
+    }
+    bail!(i18n::tr("Zu viele Weiterleitungen"))
+}
+
+fn release_info(rel: &Value) -> Value {
+    let assets = rel["assets"].as_array().cloned().unwrap_or_default();
+    let named = |n: &str| assets.iter().find(|a| a["name"] == n);
+    let setup = named(ASSET);
+    let sig = setup.and(named(&format!("{ASSET}.sig")));
+    let digest = |a: &Value| a["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).map(str::to_lowercase);
+    json!({
+        "version": rel["tag_name"].as_str().unwrap_or("").trim_start_matches(['v', 'V']),
+        "title": rel["name"].as_str().unwrap_or(""), "notes": rel["body"].as_str().unwrap_or(""),
+        "page": rel["html_url"], "published": rel["published_at"],
+        "asset": setup.map(|a| json!({"url": a["url"], "name": a["name"], "size": a["size"].as_u64().unwrap_or(0), "sha256": digest(a)})),
+        "sig": sig.map(|a| json!({"url": a["url"], "name": a["name"]})),
+    })
+}
+
+/// The newest published release (no drafts, no pre-releases).
+pub fn latest() -> anyhow::Result<Value> {
+    let r =
+        open(&format!("{API}/repos/{REPO}/releases/latest"), "application/vnd.github+json", Duration::from_secs(30))?;
+    Ok(release_info(&r.json()?))
+}
+
+pub fn release_for(version: &str) -> anyhow::Result<Value> {
+    let r = open(
+        &format!("{API}/repos/{REPO}/releases/tags/v{version}"),
+        "application/vnd.github+json",
+        Duration::from_secs(30),
+    )?;
+    Ok(release_info(&r.json()?))
+}
+
+/// Stream a release asset (API asset URL) to disk; returns its sha256.
+fn download(url: &str, dest: &Path, mut progress: impl FnMut(u64, u64)) -> anyhow::Result<String> {
+    let mut r = open(url, "application/octet-stream", Duration::from_secs(3600))?;
+    let total = r.content_length().unwrap_or(0);
+    let tmp = dest.with_extension("part");
+    let mut f = std::fs::File::create(&tmp)?;
+    let mut sha = Sha256::new();
+    let mut buf = vec![0u8; 1 << 16];
+    let mut done = 0;
+    loop {
+        let n = r.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        f.write_all(&buf[..n])?;
+        sha.update(&buf[..n]);
+        done += n as u64;
+        progress(done, total);
+    }
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, dest)?;
+    Ok(crate::images::hex(&sha.finalize()))
+}
+
+/// Check a file against a Tauri/minisign `.sig` (base64 of the minisign signature file).
+pub fn verify(file: &Path, sig_b64: &str, pubkey_b64: &str) -> anyhow::Result<()> {
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let decode_text = |s: &str| -> anyhow::Result<String> {
+        let s = s.trim();
+        match b64.decode(s) {
+            Ok(b) => Ok(String::from_utf8(b)?),
+            Err(_) => Ok(s.to_string()),
+        }
+    };
+    let pk_text = decode_text(pubkey_b64)?;
+    let pk = match pk_text.lines().find(|l| !l.starts_with("untrusted comment")) {
+        Some(line) => minisign_verify::PublicKey::from_base64(line.trim()),
+        None => minisign_verify::PublicKey::from_base64(pubkey_b64.trim()),
+    }
+    .map_err(|e| anyhow!(i18n::trf!("Update-Schlüssel ungültig: {}", e)))?;
+    let sig = minisign_verify::Signature::decode(&decode_text(sig_b64)?)
+        .map_err(|e| anyhow!(i18n::trf!("Signatur unlesbar: {}", e)))?;
+    let data = std::fs::read(file)?;
+    pk.verify(&data, &sig, true).map_err(|_| anyhow!(i18n::tr("Signatur passt nicht - Download verworfen")))
+}
+
+pub struct SelfUpdater {
+    paths: Paths,
+    release: Mutex<Option<Value>>,
+    job: Arc<Mutex<Value>>,
+}
+
+impl SelfUpdater {
+    pub fn new(paths: Paths) -> SelfUpdater {
+        SelfUpdater { paths, release: Mutex::new(None), job: Arc::new(Mutex::new(Value::Null)) }
+    }
+
+    fn dir(&self) -> PathBuf {
+        self.paths.updates.clone()
+    }
+
+    pub fn check(&self) -> anyhow::Result<()> {
+        *self.release.lock() = Some(latest()?);
+        Ok(())
+    }
+
+    pub fn available(&self) -> bool {
+        self.release.lock().as_ref().is_some_and(|r| newer(r["version"].as_str().unwrap_or(""), VERSION))
+    }
+
+    /// Version whose installer is kept for the rollback.
+    pub fn backup_version(&self) -> Option<String> {
+        let v: Value = serde_json::from_slice(&std::fs::read(self.dir().join("previous.json")).ok()?).ok()?;
+        let v = v["version"].as_str()?.to_string();
+        (self.dir().join("previous-setup.exe").is_file() && v != VERSION).then_some(v)
+    }
+
+    pub fn get(&self) -> Value {
+        json!({"current": VERSION, "repo": REPO, "release": *self.release.lock(), "available": self.available(),
+               "job": *self.job.lock(), "backup": self.backup_version(), "signed": public_key().is_some()})
+    }
+
+    fn busy(&self) -> bool {
+        matches!(self.job.lock()["state"].as_str(), Some("loading" | "installing" | "restarting"))
+    }
+
+    /// Download + verify the installer of a release into `dest` (with `dest.sig`).
+    fn fetch_verified(&self, rel: &Value, dest: &Path, job: Option<&Arc<Mutex<Value>>>) -> anyhow::Result<()> {
+        let key = public_key().ok_or_else(|| {
+            anyhow!(i18n::tr("Dieser Build hat keinen Update-Schlüssel - bitte von Hand installieren"))
+        })?;
+        let a = rel["asset"]
+            .as_object()
+            .ok_or_else(|| anyhow!(i18n::trf!("Release {} hat keinen Installer", rel["version"])))?;
+        let sig = rel["sig"]["url"]
+            .as_str()
+            .ok_or_else(|| anyhow!(i18n::trf!("Release {} hat keine Signatur", rel["version"])))?;
+        let sha = download(a["url"].as_str().unwrap_or(""), dest, |d, t| {
+            if let Some(j) = job {
+                let mut j = j.lock();
+                j["done"] = json!(d);
+                if t > 0 {
+                    j["total"] = json!(t);
+                }
+            }
+        })?;
+        if let Some(want) = a["sha256"].as_str()
+            && sha != want
+        {
+            let _ = std::fs::remove_file(dest);
+            bail!(i18n::tr("Prüfsumme stimmt nicht - Download verworfen"));
+        }
+        let sig_path = PathBuf::from(format!("{}.sig", dest.display()));
+        download(sig, &sig_path, |_, _| {})?;
+        if let Err(e) = verify(dest, &std::fs::read_to_string(&sig_path)?, key) {
+            let _ = std::fs::remove_file(dest);
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    pub fn install(&self) -> anyhow::Result<Value> {
+        let rel = self
+            .release
+            .lock()
+            .clone()
+            .filter(|_| self.available())
+            .ok_or_else(|| anyhow!(i18n::tr("Kein Update verfügbar")))?;
+        if self.busy() {
+            return Ok(self.job.lock().clone());
+        }
+        let to = rel["version"].as_str().unwrap_or("").to_string();
+        *self.job.lock() = json!({"state": "loading", "done": 0, "total": rel["asset"]["size"], "to": to});
+        let job = self.job.clone();
+        let me = SelfUpdater { paths: self.paths.clone(), release: Mutex::new(None), job: job.clone() };
+        crate::studio::spawn("selfupdate", move || {
+            let r = (|| -> anyhow::Result<()> {
+                let dir = me.dir();
+                std::fs::create_dir_all(&dir)?;
+                let setup = dir.join(format!("DeckStudio-Setup-{to}.exe"));
+                me.fetch_verified(&rel, &setup, Some(&job))?;
+                job.lock()["state"] = json!("installing");
+                // keep the installer of the running version for the rollback (best effort)
+                let current = dir.join("current-setup.exe");
+                let prev = dir.join("previous-setup.exe");
+                let have_current =
+                    serde_json::from_slice::<Value>(&std::fs::read(dir.join("current.json")).unwrap_or_default())
+                        .is_ok_and(|v| v["version"] == VERSION)
+                        && current.is_file();
+                if have_current {
+                    std::fs::rename(&current, &prev)?;
+                    let _ = std::fs::rename(dir.join("current-setup.exe.sig"), dir.join("previous-setup.exe.sig"));
+                    std::fs::write(dir.join("previous.json"), json!({"version": VERSION}).to_string())?;
+                } else if let Ok(r) = release_for(VERSION)
+                    && me.fetch_verified(&r, &prev, None).is_ok()
+                {
+                    std::fs::write(dir.join("previous.json"), json!({"version": VERSION}).to_string())?;
+                }
+                std::fs::copy(&setup, &current)?;
+                std::fs::copy(format!("{}.sig", setup.display()), dir.join("current-setup.exe.sig"))?;
+                std::fs::write(dir.join("current.json"), json!({"version": to}).to_string())?;
+                std::fs::write(
+                    dir.join("pending.json"),
+                    json!({"from": VERSION, "to": to, "t": crate::studio::now()}).to_string(),
+                )?;
+                tracing::info!("Deck Studio {to} geladen und geprüft, starte Installer …");
+                job.lock()["state"] = json!("restarting");
+                run_installer(&setup)?;
+                Ok(())
+            })();
+            if let Err(e) = r {
+                tracing::error!("Deck-Studio-Update fehlgeschlagen: {e}");
+                let mut j = job.lock();
+                j["state"] = json!("error");
+                j["error"] = json!(e.to_string());
+            }
+        });
+        Ok(self.job.lock().clone())
+    }
+
+    pub fn rollback(&self) -> anyhow::Result<Value> {
+        let v = self.backup_version().ok_or_else(|| anyhow!(i18n::tr("Keine Vorversion gesichert")))?;
+        let setup = self.dir().join("previous-setup.exe");
+        let key = public_key().ok_or_else(|| anyhow!(i18n::tr("Dieser Build hat keinen Update-Schlüssel")))?;
+        verify(&setup, &std::fs::read_to_string(self.dir().join("previous-setup.exe.sig"))?, key)?;
+        *self.job.lock() = json!({"state": "restarting", "to": v});
+        tracing::info!("Zurück zu Deck Studio {v} …");
+        run_installer(&setup)?;
+        Ok(self.job.lock().clone())
+    }
+}
+
+/// Start a setup passively (`/P`: window with progress, no click), detached from us (the hooks end this process).
+pub fn run_installer(setup: &Path) -> anyhow::Result<()> {
+    let flags = win::DETACHED_PROCESS | win::CREATE_NEW_PROCESS_GROUP | win::CREATE_BREAKAWAY_FROM_JOB;
+    if Command::new(setup).arg("/P").creation_flags(flags).spawn().is_err() {
+        Command::new(setup).arg("/P").creation_flags(win::DETACHED_PROCESS | win::CREATE_NEW_PROCESS_GROUP).spawn()?;
+    }
+    Ok(())
+}
+
+/// Called once deckd runs: a pending update made it, so the supervisor must not roll it back.
+pub fn started(paths: &Paths) -> Option<String> {
+    let p = paths.updates.join("pending.json");
+    let v: Value = serde_json::from_slice(&std::fs::read(&p).ok()?).ok()?;
+    if v["to"] != VERSION {
+        return None; // the installer has not run (yet)
+    }
+    let _ = std::fs::remove_file(&p);
+    Some(i18n::trf!("Deck Studio aktualisiert: {} → {}", v["from"].as_str().unwrap_or("?"), VERSION))
+}
+
+/// For the supervisor: is an update waiting to prove itself?
+pub fn pending(paths: &Paths) -> bool {
+    paths.updates.join("pending.json").is_file()
+}
+
+/// For the supervisor: the new version crashes - put the previous one back.
+pub fn emergency_rollback(paths: &Paths) -> anyhow::Result<String> {
+    let p = paths.updates.join("pending.json");
+    let _ = std::fs::remove_file(&p); // one attempt only, never a loop
+    let s = SelfUpdater::new(paths.clone());
+    let v = s.backup_version().ok_or_else(|| anyhow!("keine Vorversion gesichert"))?;
+    s.rollback()?;
+    Ok(v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// tests/fixtures/signed.txt.sig was made by `cargo tauri signer sign` with a throwaway key (signed.pub).
+    #[test]
+    fn verifies_tauri_signatures() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures");
+        let file = dir.join("signed.txt");
+        let sig = std::fs::read_to_string(dir.join("signed.txt.sig")).unwrap();
+        let pk = std::fs::read_to_string(dir.join("signed.pub")).unwrap();
+        verify(&file, &sig, &pk).unwrap();
+        // another key (the real one) must not accept it
+        assert!(verify(&file, &sig, include_str!("../update-key.pub")).is_err());
+        // changed content must not pass
+        let tmp = std::env::temp_dir().join(format!("deckd-sigtest-{}", std::process::id()));
+        std::fs::write(&tmp, b"Deck Studio Signaturtest!\n").unwrap();
+        assert!(verify(&tmp, &sig, &pk).is_err());
+        let _ = std::fs::remove_file(tmp);
+    }
+
+    #[test]
+    fn finds_the_setup_and_its_signature() {
+        let rel = json!({"tag_name": "v2.3.0", "assets": [
+            {"name": "DeckStudio-Setup.exe.sig", "url": "u/sig"},
+            {"name": "DeckStudio-Setup.exe", "url": "u/exe", "size": 9, "digest": "sha256:ABC"},
+            {"name": "DeckStudio_2.3.0_x64-setup.exe", "url": "u/nsis"},
+        ]});
+        let r = release_info(&rel);
+        assert_eq!(r["version"], "2.3.0");
+        assert_eq!(r["asset"]["url"], "u/exe");
+        assert_eq!(r["asset"]["sha256"], "abc");
+        assert_eq!(r["sig"]["url"], "u/sig");
+        // an unsigned setup is found, but without a signature it is never installed (fetch_verified)
+        let r = release_info(&json!({"tag_name": "v2.3.0", "assets": [{"name": "DeckStudio-Setup.exe", "url": "u"}]}));
+        assert!(r["asset"].is_object() && r["sig"].is_null());
+        // a release of the old layout has no installer for us
+        let r = release_info(&json!({"tag_name": "v2.2.0", "assets": [
+            {"name": "DeckStudio_2.2.0_x64-setup.exe", "url": "u"}, {"name": "DeckStudio_2.2.0_x64-setup.exe.sig", "url": "s"}]}));
+        assert!(r["asset"].is_null() && r["sig"].is_null());
+    }
+
+    #[test]
+    fn has_update_key() {
+        assert!(public_key().is_some());
+    }
+}

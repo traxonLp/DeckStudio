@@ -1,0 +1,6 @@
+[build]
+target = "index.html"
+dist = "dist"
+# deckd serves this UI under /app/ (crates/deckd/build.rs embeds dist/)
+public_url = "/app/"
+filehash = true

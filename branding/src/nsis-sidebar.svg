@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="164" height="314" viewBox="0 0 164 314">
+<rect width="164" height="314" fill="#050505"/>
+<g transform="translate(18 30) scale(.4923)">
+<path d="M0 0 H260 L241 56 H0 Z" fill="#fff"/>
+<text x="18" y="43" font-family="Michroma" lengthAdjust="spacing" font-size="40" textLength="196" fill="#000">DECK</text>
+<text x="18" y="96" font-family="Michroma" lengthAdjust="spacing" font-size="34" textLength="196" fill="#fff">STUDIO</text>
+<g fill="#fff"><rect x="224" y="70" width="2.35" height="26"/><rect x="227.9" y="70" width=".78" height="26"/><rect x="231" y="70" width="3.9" height="26"/><rect x="236.5" y="70" width=".78" height="26"/><rect x="240.4" y="70" width="1.57" height="26"/><rect x="244.4" y="70" width=".78" height="26"/><rect x="248.3" y="70" width="3.9" height="26"/><rect x="253.8" y="70" width=".78" height="26"/><rect x="258.4" y="70" width="1.57" height="26"/></g>
+<line x1="0" y1="110" x2="260" y2="110" stroke="#fff" stroke-width="4" stroke-dasharray="4 4"/>
+</g>
+<g fill="#fff"><rect x="18" y="286" width="3" height="8"/><rect x="23" y="286" width="1" height="8"/><rect x="27" y="286" width="5" height="8"/><rect x="34" y="286" width="1" height="8"/><rect x="39" y="286" width="2" height="8"/><rect x="44" y="286" width="1" height="8"/><rect x="49" y="286" width="5" height="8"/><rect x="56" y="286" width="1" height="8"/><rect x="62" y="286" width="2" height="8"/></g>
+</svg>

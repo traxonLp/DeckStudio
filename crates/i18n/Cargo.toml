@@ -1,0 +1,10 @@
+[package]
+name = "i18n"
+description = "Deck Studio texts in German and English: the German text is the key, en.rs has the English"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]

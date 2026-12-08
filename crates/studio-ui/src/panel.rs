@@ -1,0 +1,1176 @@
+//! Right panel: key editor (text, style, action, plugin settings), page and profile.
+
+use i18n::{Lang, tr, trf};
+use leptos::ev;
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use serde_json::{Value, json};
+use wasm_bindgen::JsCast;
+
+use crate::api;
+use crate::model::{self, WIDE, s};
+use crate::store::{Pane, Store, use_store};
+
+/// Two clicks to confirm (embedded webviews often swallow window.confirm).
+#[component]
+pub fn ConfirmButton(
+    #[prop(into)] label: String,
+    #[prop(into)] confirm: String,
+    #[prop(optional)] icon: Option<&'static str>,
+    #[prop(into, optional)] disabled: Signal<bool>,
+    /// CSS class, "danger" if not given
+    #[prop(optional)]
+    class: Option<&'static str>,
+    on: impl Fn() + 'static,
+) -> impl IntoView {
+    let armed = RwSignal::new(false);
+    view! {
+        <button
+            class=class.unwrap_or("danger")
+            class:arm=move || armed.get()
+            disabled=move || disabled.get()
+            on:click=move |_| {
+                if armed.get_untracked() {
+                    armed.set(false);
+                    on();
+                } else {
+                    armed.set(true);
+                    set_timeout(move || armed.set(false), std::time::Duration::from_secs(3));
+                }
+            }
+        >
+            {move || {
+                if armed.get() {
+                    confirm.clone().into_any()
+                } else {
+                    view! {
+                        {icon.map(|i| view! { <i class=format!("fa-solid fa-{i}")></i> " " })}
+                        {label.clone()}
+                    }
+                        .into_any()
+                }
+            }}
+        </button>
+    }
+}
+
+#[component]
+pub fn Panel() -> impl IntoView {
+    let st = use_store();
+    let tab = move |p: Pane, label: String| {
+        view! {
+            <button class="tab" class:on=move || st.pane.get() == p role="tab" on:click=move |_| st.pane.set(p)>
+                {label}
+            </button>
+        }
+    };
+    let used = move || {
+        let pg = st.page.get();
+        st.cfg.with(|c| model::used(c, &pg))
+    };
+    let plug = move || {
+        st.plugins.with(|p| {
+            let a = p["plugins"].as_array().cloned().unwrap_or_default();
+            format!("{}/{}", a.iter().filter(|x| x["connected"].as_bool().unwrap_or(false)).count(), a.len())
+        })
+    };
+    view! {
+        <aside id="panel">
+            <div class="tabs" id="panelTabs" role="tablist">
+                {move || tab(Pane::Key, trf!("Taste {}", st.key.get()))}
+                {tab(Pane::Page, tr("Seite").into())}
+                {tab(Pane::Prof, tr("Profil").into())}
+            </div>
+            <Show when=move || st.pane.get() == Pane::Key>
+                <KeyPane />
+            </Show>
+            <Show when=move || st.pane.get() == Pane::Page>
+                <PagePane />
+            </Show>
+            <Show when=move || st.pane.get() == Pane::Prof>
+                <ProfilePane />
+            </Show>
+            <div class="pfoot">
+                <span>{tr("Belegt ")} <b>{move || format!("{:02}/14", used())}</b></span>
+                <span>"Plugins " <b>{plug}</b></span>
+                <span>
+                    {move || {
+                        let c = st.conn.get();
+                        if c.connected {
+                            view! { "SN " <b>{c.serial}</b> }.into_any()
+                        } else if c.blocked {
+                            tr("von Ulanzi Studio belegt").into_any()
+                        } else {
+                            tr("kein Gerät").into_any()
+                        }
+                    }}
+                </span>
+            </div>
+        </aside>
+    }
+}
+
+/// The selected key's JSON (Null if empty).
+fn key_val(st: Store) -> Memo<Value> {
+    Memo::new(move |_| {
+        let (pg, k) = (st.page.get(), st.key.get());
+        st.cfg.with(|c| c["pages"][&pg]["keys"][&k].clone())
+    })
+}
+
+/// Edit the selected key (created if missing).
+fn edit_key(st: Store, f: impl FnOnce(&mut Value)) {
+    let (pg, k) = (st.page.get_untracked(), st.key.get_untracked());
+    st.edit(|c| {
+        let v = &mut c["pages"][&pg]["keys"][&k];
+        if !v.is_object() {
+            *v = json!({});
+        }
+        f(v);
+    });
+}
+
+fn action_summary(st: Store, v: &Value) -> String {
+    let a = &v["action"];
+    let t = s(a, "type");
+    if t.is_empty() {
+        return tr("Keine Aktion").into();
+    }
+    if t == "plugin" {
+        return match st.plugin_action(s(a, "plugin")) {
+            Some((p, act)) => format!("{} › {}", s(&p, "name"), s(&act, "name")),
+            None => tr("Plugin fehlt").into(),
+        };
+    }
+    if t == "folder" {
+        let pg = s(a, "page");
+        return st.cfg.with_untracked(|c| {
+            if c["pages"].get(pg).is_some() {
+                trf!("Ordner öffnen › {}", model::folder_name(c, pg, false))
+            } else {
+                tr("Ordner öffnen").into()
+            }
+        });
+    }
+    let ut = model::ui_type(a);
+    let name = model::ACTIONS.iter().find(|(id, _)| *id == ut).map_or(t, |(_, n)| tr(n));
+    let det = [s(a, "keys"), s(a, "url"), s(a, "path").rsplit(['\\', '/']).next().unwrap_or(""), s(a, "command")]
+        .into_iter()
+        .find(|x| !x.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            let p = s(a, "profile");
+            (!p.is_empty()).then(|| st.cfg.with_untracked(|c| s(&c["profiles"][p], "name").to_string()))
+        })
+        .unwrap_or_default();
+    if det.is_empty() { name.to_string() } else { format!("{name} › {det}") }
+}
+
+#[component]
+fn KeyPane() -> impl IntoView {
+    let st = use_store();
+    let v = key_val(st);
+    let file_input: NodeRef<leptos::html::Input> = NodeRef::new();
+    let name = move || {
+        let k = st.key.get();
+        let t = s(&v.get(), "text").replace('\n', " ").trim().to_string();
+        if !t.is_empty() {
+            t
+        } else if k == WIDE {
+            trf!("{} · Fenster", k)
+        } else {
+            trf!("Taste {}", k)
+        }
+    };
+    // own clock: a snapshot of the design, reloaded once deckd has the edited config (save_soon)
+    let clock_sig = RwSignal::new(0usize);
+    Effect::new(move |_| {
+        let v = v.get();
+        let h = s(&v["action"], "svg").len() * 2 + v["action"]["seconds"].as_bool().unwrap_or(false) as usize;
+        set_timeout(move || clock_sig.set(h), std::time::Duration::from_millis(800));
+    });
+    let prev = move || {
+        let v = v.get();
+        let a = &v["action"];
+        if st.key.get() == WIDE && s(a, "type") == "smallwindow" && a["mode"].as_i64() == Some(3) {
+            let h = clock_sig.get();
+            format!(
+                "background-image:url(/api/clock.png?page={}&s={h});background-size:contain;background-repeat:no-repeat;background-position:center",
+                st.page.get()
+            )
+        } else if !s(&v, "icon").is_empty() {
+            format!("background-image:url(/icons/{})", s(&v, "icon"))
+        } else if s(&v["action"], "type") == "plugin" {
+            format!(
+                "background-image:url(/api/plugin-key.png?page={}&key={}&t={})",
+                st.page.get(),
+                st.key.get(),
+                st.bust.get()
+            )
+        } else {
+            String::new()
+        }
+    };
+    let font = move |p: &str| {
+        let v = v.get();
+        v["font"].get(p).cloned().or_else(|| st.cfg.with(|c| c["font"].get(p).cloned())).unwrap_or(Value::Null)
+    };
+    let set_font = move |p: &'static str, val: Value| {
+        let base = st.cfg.with_untracked(|c| c["font"].clone());
+        edit_key(st, |k| {
+            let mut f = base.as_object().cloned().unwrap_or_default();
+            if let Some(o) = k["font"].as_object() {
+                f.extend(o.clone());
+            }
+            f.insert(p.into(), val);
+            k["font"] = Value::Object(f);
+        });
+    };
+    let pick = Callback::new(move |t: String| {
+        let pid = st.profile.get_untracked();
+        if let Some(au) = t.strip_prefix("plugin:") {
+            let name = st.plugin_action(au).map(|(_, a)| s(&a, "name").to_string()).unwrap_or_default();
+            edit_key(st, |k| {
+                k["action"] =
+                    json!({"type": "plugin", "plugin": au, "name": name, "actionid": model::uuid(), "param": {}});
+                if let Some(o) = k.as_object_mut() {
+                    o.remove("icon");
+                    o.remove("icons");
+                }
+            });
+            spawn_local(async move { st.save_now().await });
+            return;
+        }
+        let (pg, key) = (st.page.get_untracked(), st.key.get_untracked());
+        st.edit(|c| {
+            let new_folder = (t == "folder").then(|| model::new_page(c, &pid, true));
+            let k = &mut c["pages"][&pg]["keys"][&key];
+            if !k.is_object() {
+                *k = json!({});
+            }
+            match t.as_str() {
+                "" => {
+                    k.as_object_mut().map(|o| o.remove("action"));
+                }
+                "media" => k["action"] = json!({"type": "hotkey", "keys": "Play_Pause"}),
+                "smallwindow" => k["action"] = json!({"type": "smallwindow", "mode": 1}),
+                _ => k["action"] = json!({"type": t}),
+            }
+            if let Some(id) = new_folder {
+                k["action"]["page"] = json!(id);
+                if s(k, "text").is_empty() {
+                    k["text"] = json!(tr("Ordner"));
+                }
+            }
+        });
+    });
+    view! {
+        <div class="pane" id="paneKey">
+            <div class="khead">
+                <div id="iconPrev" style=prev>
+                    {move || (!prev().is_empty()).then(|| view! { <span></span> })}
+                </div>
+                <div style="display:flex;flex-direction:column;gap:3px;min-width:0;flex:1">
+                    <span id="keyName">{name}</span>
+                    <span id="keySum">{move || action_summary(st, &v.get())}</span>
+                    <div class="links">
+                        <a class="lnk" on:click=move |_| { if let Some(i) = file_input.get() { i.click(); } }>
+                            {tr("Bild ersetzen")}
+                        </a>
+                        <a class="lnk" on:click=move |_| st.over.set(crate::store::Over::Packs)>{tr("Icon-Paket")}</a>
+                        <Show when=move || !s(&v.get(), "icon").is_empty()>
+                            <a class="lnk" on:click=move |_| edit_key(st, |k| { k.as_object_mut().map(|o| o.remove("icon")); })>
+                                {tr("Entfernen")}
+                            </a>
+                        </Show>
+                    </div>
+                    <input
+                        type="file"
+                        accept="image/*"
+                        class="hidden"
+                        node_ref=file_input
+                        on:change=move |e| {
+                            let inp: web_sys::HtmlInputElement = event_target(&e);
+                            if let Some(f) = inp.files().and_then(|f| f.get(0)) {
+                                crate::deck::set_icon(f);
+                            }
+                            inp.set_value("");
+                        }
+                    />
+                </div>
+            </div>
+            <div class="grp">{tr("Beschriftung")}</div>
+            <label>
+                <span>"Text"</span>
+                <textarea
+                    rows="2"
+                    prop:value=move || s(&v.get(), "text").to_string()
+                    on:input=move |e| {
+                        let t = event_target_value(&e);
+                        edit_key(st, |k| k["text"] = json!(t));
+                    }
+                ></textarea>
+            </label>
+            <div class="stil">
+                <span class="lbl" style="width:72px;flex-shrink:0">{tr("Stil")}</span>
+                <select
+                    aria-label=tr("Position")
+                    prop:value=move || font("Align").as_str().unwrap_or("bottom").to_string()
+                    on:change=move |e| set_font("Align", json!(event_target_value(&e)))
+                >
+                    <option value="bottom">{tr("Unten")}</option>
+                    <option value="center">{tr("Mitte")}</option>
+                    <option value="top">{tr("Oben")}</option>
+                </select>
+                <input
+                    type="number"
+                    min="6"
+                    max="40"
+                    aria-label=tr("Schriftgröße")
+                    prop:value=move || font("Size").as_i64().unwrap_or(10).to_string()
+                    on:input=move |e| {
+                        if let Ok(n) = event_target_value(&e).parse::<i64>()
+                            && (6..=40).contains(&n)
+                        {
+                            set_font("Size", json!(n));
+                        }
+                    }
+                />
+                <input
+                    type="color"
+                    aria-label=tr("Schriftfarbe")
+                    prop:value=move || model::color_hex(font("Color").as_u64())
+                    on:input=move |e| {
+                        let h = event_target_value(&e);
+                        if let Ok(n) = u64::from_str_radix(h.trim_start_matches('#'), 16) {
+                            set_font("Color", json!(n));
+                        }
+                    }
+                />
+            </div>
+            <div class="grp">{tr("Aktion")}</div>
+            <ActionPicker v=v on_pick=pick />
+            <ActionFields v=v />
+            <div class="row">
+                <button
+                    disabled=move || s(&v.get()["action"], "type").is_empty()
+                    on:click=move |_| {
+                        api::post_bg("/api/press", json!({"key": st.key.get_untracked()}));
+                        st.flash.update(|f| *f = (st.key.get_untracked(), f.1 + 1));
+                    }
+                >
+                    {tr("▶ Testen")}
+                </button>
+                <ConfirmButton
+                    label=tr("Taste leeren")
+                    confirm=tr("Wirklich leeren?")
+                    icon="eraser"
+                    on=move || {
+                        let (pg, k) = (st.page.get_untracked(), st.key.get_untracked());
+                        st.edit(|c| {
+                            c["pages"][&pg]["keys"].as_object_mut().map(|o| o.remove(&k));
+                        });
+                        st.toast(&trf!("Taste {} geleert", k), false, None);
+                    }
+                />
+            </div>
+            <PropertyInspector v=v />
+        </div>
+    }
+}
+
+/// Fields of the selected action type.
+/// Icon of an action in the picker: Font Awesome or a plugin's image.
+#[derive(Clone, PartialEq)]
+enum Ic {
+    Fa(&'static str),
+    Img(String),
+}
+
+fn ic_view(ic: Ic) -> AnyView {
+    match ic {
+        Ic::Fa(n) => view! { <i class=format!("fa-solid fa-{n}")></i> }.into_any(),
+        Ic::Img(src) => view! { <img src=src alt="" /> }.into_any(),
+    }
+}
+
+/// URL of a file of an installed plugin; manifest icons often leave out the ".png".
+fn plugin_file(folder: &str, rel: &str) -> Option<String> {
+    if rel.is_empty() {
+        return None;
+    }
+    let ext = rel.rsplit('/').next().is_some_and(|f| f.contains('.'));
+    Some(format!("/plugins/{}/{}{}", api::enc(folder), rel, if ext { "" } else { ".png" }))
+}
+
+fn builtin_icon(id: &str) -> &'static str {
+    match id {
+        "" => "ban",
+        "smallwindow" => "window-restore",
+        _ => model::action_icon(id).unwrap_or("square"),
+    }
+}
+
+/// One entry of the picker.
+#[derive(Clone)]
+struct Choice {
+    id: String,
+    name: String,
+    hint: String,
+    ic: Ic,
+}
+
+/// The action of a key: a card showing the current one, opening into search, sources and a tile grid.
+#[component]
+fn ActionPicker(v: Memo<Value>, on_pick: Callback<String>) -> impl IntoView {
+    let st = use_store();
+    let open = RwSignal::new(false);
+    let query = RwSignal::new(String::new());
+    // None: everything, Some(""): built in, Some(uuid): one plugin
+    let src = RwSignal::new(None::<String>);
+    let search: NodeRef<leptos::html::Input> = NodeRef::new();
+    Effect::new(move |_| {
+        st.key.track();
+        st.page.track();
+        open.set(false);
+    });
+    Effect::new(move |_| {
+        if open.get() {
+            query.set(String::new());
+            src.set(None);
+            if let Some(i) = search.get() {
+                let _ = i.focus();
+            }
+        }
+    });
+    let sel = move || {
+        let a = v.get()["action"].clone();
+        if s(&a, "type") == "plugin" { format!("plugin:{}", s(&a, "plugin")) } else { model::ui_type(&a) }
+    };
+    let cur = move || {
+        let a = v.get()["action"].clone();
+        if s(&a, "type") == "plugin" {
+            match st.plugin_action(s(&a, "plugin")) {
+                Some((p, act)) => (
+                    plugin_file(s(&p, "folder"), s(&act, "icon")).map_or(Ic::Fa("puzzle-piece"), Ic::Img),
+                    s(&act, "name").to_string(),
+                    s(&p, "name").to_string(),
+                ),
+                None => (Ic::Fa("puzzle-piece"), s(&a, "name").to_string(), tr("Plugin fehlt").to_string()),
+            }
+        } else {
+            let id = model::ui_type(&a);
+            let name = model::ACTIONS.iter().find(|(i, _)| *i == id).map_or("", |(_, n)| tr(n));
+            let name = if id.is_empty() { tr("Keine Aktion") } else { name };
+            (Ic::Fa(builtin_icon(&id)), name.to_string(), tr("Eingebaut").to_string())
+        }
+    };
+    let close_pick = move |id: String| {
+        open.set(false);
+        if id != sel() {
+            on_pick.run(id);
+        }
+    };
+    // sections: (key, title, icon, starting, choices)
+    let sections = move || {
+        let q = query.get().to_lowercase();
+        let hit = |c: &Choice, extra: &str| {
+            q.is_empty() || c.name.to_lowercase().contains(&q) || extra.to_lowercase().contains(&q)
+        };
+        let mut out = Vec::new();
+        let builtin: Vec<Choice> = model::ACTIONS
+            .iter()
+            .map(|(id, n)| Choice {
+                id: id.to_string(),
+                name: if id.is_empty() { tr("Keine").to_string() } else { tr(n).to_string() },
+                hint: String::new(),
+                ic: Ic::Fa(builtin_icon(id)),
+            })
+            .filter(|c| hit(c, tr("Eingebaut")))
+            .collect();
+        out.push((String::new(), tr("Eingebaut").to_string(), Ic::Fa("cube"), false, builtin));
+        st.plugins.with(|p| {
+            for pl in p["plugins"].as_array().into_iter().flatten() {
+                let folder = s(pl, "folder");
+                let name = s(pl, "name");
+                let acts: Vec<Choice> = pl["actions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|a| Choice {
+                        id: format!("plugin:{}", s(a, "uuid")),
+                        name: s(a, "name").to_string(),
+                        hint: s(a, "tooltip").to_string(),
+                        ic: plugin_file(folder, s(a, "icon")).map_or(Ic::Fa("puzzle-piece"), Ic::Img),
+                    })
+                    .filter(|c| hit(c, name))
+                    .collect();
+                out.push((
+                    s(pl, "uuid").to_string(),
+                    name.to_string(),
+                    plugin_file(folder, s(pl, "icon")).map_or(Ic::Fa("puzzle-piece"), Ic::Img),
+                    !pl["connected"].as_bool().unwrap_or(false),
+                    acts,
+                ));
+            }
+        });
+        out
+    };
+    let chip = move |key: Option<String>, label: String, ic: Ic, n: usize| {
+        let k2 = key.clone();
+        view! {
+            <button class="chip" class:on=move || src.get() == key on:click=move |_| src.set(k2.clone())>
+                {ic_view(ic)}
+                <span>{label}</span>
+                <em>{n}</em>
+            </button>
+        }
+    };
+    view! {
+        <div class="apick" class:open=move || open.get()>
+            <button class="acur" aria-expanded=move || open.get().to_string() on:click=move |_| open.update(|o| *o = !*o)>
+                <span class="aic">{move || ic_view(cur().0)}</span>
+                <span class="atx">
+                    <small>{tr("Aktion")} " · " {move || cur().2}</small>
+                    <b>{move || cur().1}</b>
+                </span>
+                <i class="fa-solid fa-chevron-down car"></i>
+            </button>
+            <Show when=move || open.get()>
+                <div class="apop">
+                    <div class="aq">
+                        <i class="fa-solid fa-magnifying-glass"></i>
+                        <input
+                            node_ref=search
+                            placeholder=tr("Aktion suchen …")
+                            prop:value=move || query.get()
+                            on:input=move |e| query.set(event_target_value(&e))
+                            on:keydown=move |e: ev::KeyboardEvent| {
+                                if e.key() == "Escape" {
+                                    open.set(false);
+                                } else if e.key() == "Enter" {
+                                    let f = src.get_untracked();
+                                    if let Some(c) = sections()
+                                        .into_iter()
+                                        .filter(|x| f.as_ref().is_none_or(|k| *k == x.0))
+                                        .flat_map(|x| x.4)
+                                        .next()
+                                    {
+                                        close_pick(c.id);
+                                    }
+                                }
+                            }
+                        />
+                    </div>
+                    <div class="achips">
+                        {move || {
+                            let secs = sections();
+                            let all = secs.iter().map(|x| x.4.len()).sum();
+                            let mut v = vec![chip(None, tr("Alle").into(), Ic::Fa("border-all"), all)];
+                            v.extend(secs.into_iter().map(|(k, t, ic, _, c)| chip(Some(k), t, ic, c.len())));
+                            v.collect_view()
+                        }}
+                    </div>
+                    <div class="abody">
+                        {move || {
+                            let f = src.get();
+                            let cur_id = sel();
+                            let secs: Vec<_> = sections()
+                                .into_iter()
+                                .filter(|x| f.as_ref().is_none_or(|k| *k == x.0) && !x.4.is_empty())
+                                .collect();
+                            if secs.is_empty() {
+                                return view! { <p class="aempty">{tr("Keine Treffer")}</p> }.into_any();
+                            }
+                            secs.into_iter()
+                                .map(|(_, title, ic, starting, choices)| {
+                                    let n = choices.len();
+                                    view! {
+                                        <section>
+                                            <h5>
+                                                {ic_view(ic)}
+                                                <span>{title}</span>
+                                                {starting.then(|| view! { <em class="boot">{tr("startet …")}</em> })}
+                                                <small>{format!("{n:02}")}</small>
+                                            </h5>
+                                            <div class="atiles">
+                                                {choices
+                                                    .into_iter()
+                                                    .enumerate()
+                                                    .map(|(i, c)| {
+                                                        let on = c.id == cur_id;
+                                                        let id = c.id.clone();
+                                                        view! {
+                                                            <button
+                                                                class="atile"
+                                                                class:on=on
+                                                                title=c.hint
+                                                                style=format!("--i:{i}")
+                                                                on:click=move |_| close_pick(id.clone())
+                                                            >
+                                                                <span class="aic">{ic_view(c.ic)}</span>
+                                                                <span class="an">{c.name}</span>
+                                                            </button>
+                                                        }
+                                                    })
+                                                    .collect_view()}
+                                            </div>
+                                        </section>
+                                    }
+                                })
+                                .collect_view()
+                                .into_any()
+                        }}
+                    </div>
+                </div>
+            </Show>
+        </div>
+    }
+}
+
+#[component]
+fn ActionFields(v: Memo<Value>) -> impl IntoView {
+    let st = use_store();
+    let set = move |f: &'static str, val: Value| edit_key(st, |k| k["action"][f] = val);
+    let text_field = move |label: &'static str, f: &'static str, ph: &'static str| {
+        view! {
+            <label>
+                <span>{label}</span>
+                <input
+                    placeholder=ph
+                    prop:value=move || s(&v.get()["action"], f).to_string()
+                    on:input=move |e| set(f, json!(event_target_value(&e)))
+                />
+            </label>
+        }
+    };
+    let hint = |t: &'static str| view! { <p class="hint" style="margin:0">{t}</p> };
+    let recording = RwSignal::new(false);
+    let record = move |_| {
+        recording.set(true);
+        let handle: StoredValue<Option<WindowListenerHandle>, LocalStorage> = StoredValue::new_local(None);
+        let h = window_event_listener(ev::keydown, move |e: web_sys::KeyboardEvent| {
+            e.prevent_default();
+            if matches!(e.key().as_str(), "Control" | "Shift" | "Alt" | "Meta") {
+                return;
+            }
+            let mut parts = Vec::new();
+            if e.ctrl_key() {
+                parts.push("Ctrl".to_string());
+            }
+            if e.shift_key() {
+                parts.push("Shift".into());
+            }
+            if e.alt_key() {
+                parts.push("Alt".into());
+            }
+            if e.meta_key() {
+                parts.push("Win".into());
+            }
+            let code = e.code();
+            let mut k = code.trim_start_matches("Key").trim_start_matches("Digit").replace("Arrow", "");
+            if let Some(n) = k.strip_prefix("Numpad") {
+                k = format!("NumPad{n}");
+            }
+            parts.push(if k.chars().count() == 1 { k.to_uppercase() } else { k });
+            set("keys", json!(parts.join("+")));
+            recording.set(false);
+            handle.update_value(|h| {
+                if let Some(h) = h.take() {
+                    h.remove();
+                }
+            });
+        });
+        handle.set_value(Some(h));
+    };
+    view! {
+        {move || {
+            let a = v.get()["action"].clone();
+            let t = model::ui_type(&a);
+            match t.as_str() {
+                "hotkey" => view! {
+                    {text_field(tr("Tasten"), "keys", "Ctrl+Shift+S")}
+                    <div class="row">
+                        <button on:click=record>{move || if recording.get() { tr("Drücke Kombination …") } else { tr("Aufnehmen") }}</button>
+                    </div>
+                    {hint(tr("z. B. Win+Shift+S, Ctrl+F2, Alt+NumPad 1, F13"))}
+                }
+                    .into_any(),
+                "media" => {
+                    let cur = s(&a, "keys").replace("Volumn", "Volume");
+                    view! {
+                        <label>
+                            <span>{tr("Taste")}</span>
+                            <select on:change=move |e| set("keys", json!(event_target_value(&e)))>
+                                {model::MEDIA
+                                    .iter()
+                                    .map(|m| view! { <option selected=cur == *m>{*m}</option> })
+                                    .collect_view()}
+                            </select>
+                        </label>
+                    }
+                        .into_any()
+                }
+                "open" => view! {
+                    {text_field(tr("Pfad"), "path", "C:\\…\\app.exe --arg")}
+                    {hint(tr("Programm (mit Argumenten), Datei, Ordner, .url/.lnk oder Kurzname wie chrome, calc."))}
+                }
+                    .into_any(),
+                "website" => text_field("URL", "url", "").into_any(),
+                "command" => text_field(tr("Befehl"), "command", "").into_any(),
+                "text" => view! {
+                    <label>
+                        <span>"Text"</span>
+                        <textarea
+                            rows="3"
+                            prop:value=move || s(&v.get()["action"], "text").to_string()
+                            on:input=move |e| set("text", json!(event_target_value(&e)))
+                        ></textarea>
+                    </label>
+                }
+                    .into_any(),
+                "folder" => {
+                    let pid = st.profile.get_untracked();
+                    let (fs, cur) = st.cfg.with_untracked(|c| {
+                        (
+                            model::folders(c, &pid)
+                                .into_iter()
+                                .map(|id| { let l = model::page_label(c, &id, 0, false); (id, l) })
+                                .collect::<Vec<_>>(),
+                            s(&a, "page").to_string(),
+                        )
+                    });
+                    let exists = st.cfg.with_untracked(|c| c["pages"].get(&cur).is_some());
+                    let open = cur.clone();
+                    view! {
+                        <label>
+                            <span>{tr("Ziel")}</span>
+                            <select on:change=move |e| {
+                                let mut val = event_target_value(&e);
+                                if val.is_empty() {
+                                    let pid = st.profile.get_untracked();
+                                    st.cfg.update(|c| val = model::new_page(c, &pid, true));
+                                    edit_key(st, |k| {
+                                        if s(k, "text").is_empty() {
+                                            k["text"] = json!(tr("Ordner"));
+                                        }
+                                    });
+                                }
+                                set("page", json!(val));
+                            }>
+                                <option value="">{tr("– neu anlegen –")}</option>
+                                {fs
+                                    .into_iter()
+                                    .map(|(id, l)| { let sel = id == cur; view! { <option value=id selected=sel>{l}</option> } })
+                                    .collect_view()}
+                            </select>
+                        </label>
+                        {exists.then(|| view! {
+                            <div class="row">
+                                <button on:click=move |_| st.goto(st.profile.get_untracked(), Some(open.clone()))>
+                                    <i class="fa-solid fa-folder-open"></i> {tr(" Ordner öffnen")}
+                                </button>
+                            </div>
+                        })}
+                    }
+                        .into_any()
+                }
+                "profile" => {
+                    let cur = s(&a, "profile").to_string();
+                    let ps: Vec<(String, String)> = st.cfg.with_untracked(|c| {
+                        c["profiles"].as_object().map(|o| o.iter().map(|(id, p)| (id.clone(), s(p, "name").to_string())).collect()).unwrap_or_default()
+                    });
+                    view! {
+                        <label>
+                            <span>{tr("Profil")}</span>
+                            <select on:change=move |e| set("profile", json!(event_target_value(&e)))>
+                                <option value="" selected=cur.is_empty()>"–"</option>
+                                {ps.into_iter().map(|(id, n)| { let sel = id == cur; view! { <option value=id selected=sel>{n}</option> } }).collect_view()}
+                            </select>
+                        </label>
+                    }
+                        .into_any()
+                }
+                "brightness" => {
+                    let set_mode = s(&a, "mode") == "set";
+                    view! {
+                        <label>
+                            <span>{tr("Modus")}</span>
+                            <select on:change=move |e| set("mode", json!(event_target_value(&e)))>
+                                <option value="step" selected=!set_mode>{tr("+/- Schritt")}</option>
+                                <option value="set" selected=set_mode>{tr("Fester Wert")}</option>
+                            </select>
+                        </label>
+                        <label>
+                            <span>{tr("Wert")}</span>
+                            <input
+                                type="number"
+                                min="-100"
+                                max="100"
+                                prop:value=a["value"].as_i64().unwrap_or(10).to_string()
+                                on:input=move |e| {
+                                    if let Ok(n) = event_target_value(&e).parse::<i64>() {
+                                        set("value", json!(n));
+                                    }
+                                }
+                            />
+                        </label>
+                    }
+                        .into_any()
+                }
+                "smallwindow" => {
+                    let cur = a["mode"].as_i64().unwrap_or(1);
+                    view! {
+                        <label>
+                            <span>{tr("Anzeige")}</span>
+                            <select on:change=move |e| set("mode", json!(event_target_value(&e).parse::<i64>().unwrap_or(1)))>
+                                {model::SMALL.iter().map(|(m, n)| view! { <option value=m.to_string() selected=*m == cur>{tr(n)}</option> }).collect_view()}
+                            </select>
+                        </label>
+                        {(cur == 2).then(|| hint(tr("Bei „Hintergrundbild“ wird das Bild der Taste gezeigt (breit, 2 Felder).")))}
+                        {(cur == 3).then(|| own_clock_fields(st, &a))}
+                    }
+                        .into_any()
+                }
+                "plugin" => {
+                    match st.plugin_action(s(&a, "plugin")) {
+                        Some((p, act)) => {
+                            let state = if p["connected"].as_bool().unwrap_or(false) { tr("verbunden") } else { tr("startet …") };
+                            let no_pi = if s(&act, "pi").is_empty() { tr(" · keine Einstellungen") } else { "" };
+                            view! {
+                                <p class="hint" style="margin:0">
+                                    {tr("Plugin ")} <b>{s(&p, "name").to_string()}</b> " " {s(&p, "version").to_string()} " · " {state} {no_pi}
+                                </p>
+                                <label title=tr("Bild und Text des Plugins ausblenden, die Taste zeigt ihr eigenes Bild (z. B. das Wallpaper).")>
+                                    <span>{tr("Eigenes Bild behalten")}</span>
+                                    <input
+                                        type="checkbox"
+                                        prop:checked=move || v.get()["keep_icon"].as_bool().unwrap_or(false)
+                                        on:change=move |e| {
+                                            let on = event_target_checked(&e);
+                                            edit_key(st, |k| {
+                                                if on {
+                                                    k["keep_icon"] = json!(true);
+                                                } else {
+                                                    k.as_object_mut().map(|o| o.remove("keep_icon"));
+                                                }
+                                            });
+                                        }
+                                    />
+                                </label>
+                            }
+                                .into_any()
+                        }
+                        None => view! {
+                            <p class="hint" style="margin:0">
+                                {tr("Plugin ")} <b>{s(&a, "plugin").to_string()}</b> {tr(" ist nicht installiert. Im Marketplace suchen und installieren.")}
+                            </p>
+                        }
+                            .into_any(),
+                    }
+                }
+                _ => ().into_any(),
+            }
+        }}
+    }
+}
+
+/// The plugin's settings page (property inspector), talking to deckd's plugin WebSocket.
+#[component]
+fn PropertyInspector(v: Memo<Value>) -> impl IntoView {
+    let st = use_store();
+    let src = Memo::new(move |_| {
+        let a = v.get()["action"].clone();
+        if s(&a, "type") != "plugin" || s(&a, "actionid").is_empty() {
+            return None;
+        }
+        let (p, act) = st.plugin_action(s(&a, "plugin"))?;
+        let pi = s(&act, "pi");
+        if pi.is_empty() {
+            return None;
+        }
+        let port = st.plugins.with(|x| x["port"].as_u64().unwrap_or(0));
+        let q = [
+            ("address", "127.0.0.1".to_string()),
+            ("port", port.to_string()),
+            ("language", if i18n::get() == Lang::En { "en" } else { "de_DE" }.into()),
+            ("uuid", s(&a, "plugin").into()),
+            ("actionid", s(&a, "actionid").into()),
+            ("key", st.key.get()),
+            ("controller", "Keypad".into()),
+            ("device", "D200".into()),
+            ("softwareVersion", "3.4.16".into()),
+            ("isInMultiAction", "false".into()),
+            ("multiActionState", "0".into()),
+        ]
+        .iter()
+        .map(|(k, v)| format!("{k}={}", api::enc(v)))
+        .collect::<Vec<_>>()
+        .join("&");
+        Some(format!("/plugins/{}/{}?{q}", api::enc(s(&p, "folder")), pi))
+    });
+    let on_load = |e: ev::Event| {
+        // thin scrollbars like the rest of the app
+        let css = "::-webkit-scrollbar{width:4px;height:4px}::-webkit-scrollbar-thumb{background:rgba(255,255,255,.38)}::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}";
+        let doc =
+            e.target().and_then(|t| t.dyn_into::<web_sys::HtmlIFrameElement>().ok()).and_then(|f| f.content_document());
+        if let Some(d) = doc
+            && let (Some(h), Ok(style)) = (d.head(), d.create_element("style"))
+        {
+            style.set_text_content(Some(css));
+            let _ = h.append_child(&style);
+        }
+    };
+    view! {
+        {move || src.get().map(|u| view! { <iframe id="pi" src=u on:load=on_load></iframe> })}
+    }
+}
+
+#[component]
+fn PagePane() -> impl IntoView {
+    let st = use_store();
+    let info = Memo::new(move |_| {
+        let (p, pg) = (st.profile.get(), st.page.get());
+        st.cfg.with(|c| {
+            let main = model::profile_pages(c, &p);
+            let i = main.iter().position(|x| *x == pg);
+            let placeholder = if i.is_none() { model::folder_name(c, &pg, true) } else { model::page_default(c, &pg) };
+            let kind = match i {
+                None => tr("Ordner (über eine Taste erreichbar)").to_string(),
+                Some(i) => trf!("Seite {} von {}", i + 1, main.len()),
+            };
+            (
+                s(&c["pages"][&pg], "name").to_string(),
+                placeholder,
+                kind,
+                model::used(c, &pg),
+                i.is_some() && main.len() < 2,
+            )
+        })
+    });
+    let delete = move || {
+        let (p, pg) = (st.profile.get_untracked(), st.page.get_untracked());
+        let label = st.cfg.with_untracked(|c| model::page_label(c, &pg, 0, false));
+        st.cfg.update(|c| {
+            c["pages"].as_object_mut().map(|o| o.remove(&pg));
+            if let Some(a) = c["profiles"][&p]["pages"].as_array_mut() {
+                a.retain(|x| x != &json!(pg));
+            }
+        });
+        st.goto(p, None);
+        st.toast(&trf!("{} gelöscht", label), false, None);
+    };
+    view! {
+        <div class="pane" id="panePage">
+            <div class="grp">{tr("Seite")}</div>
+            <label>
+                <span>"Name"</span>
+                <input
+                    placeholder=move || info.get().1
+                    prop:value=move || info.get().0
+                    on:input=move |e| {
+                        let v = event_target_value(&e).trim().to_string();
+                        let pg = st.page.get_untracked();
+                        st.edit(|c| {
+                            if v.is_empty() {
+                                c["pages"][&pg].as_object_mut().map(|o| o.remove("name"));
+                            } else {
+                                c["pages"][&pg]["name"] = json!(v);
+                            }
+                        });
+                    }
+                />
+            </label>
+            <dl class="kv" style="margin:0">
+                <dt>{tr("Art")}</dt>
+                <dd>{move || info.get().2}</dd>
+                <dt>{tr("Belegt")}</dt>
+                <dd>{move || trf!("{}/14 Tasten", info.get().3)}</dd>
+            </dl>
+            <div class="row">
+                <ConfirmButton label=tr("Seite löschen") confirm=tr("Wirklich löschen?") disabled=Signal::derive(move || info.get().4) on=delete />
+            </div>
+            <p class="hint" style="margin:0">
+                {tr("Neue Seiten mit ")} <b>"+"</b> {tr(" im Seitenstreifen unten, Reihenfolge dort per Ziehen ändern.")}
+            </p>
+            <crate::wallpaper::Library />
+        </div>
+    }
+}
+
+#[component]
+fn ProfilePane() -> impl IntoView {
+    let st = use_store();
+    let prof = Memo::new(move |_| {
+        let p = st.profile.get();
+        st.cfg.with(|c| {
+            (
+                s(&c["profiles"][&p], "name").to_string(),
+                s(&c["profiles"][&p], "app").to_string(),
+                s(c, "default_profile") == p,
+                c["profiles"].as_object().map_or(0, |o| o.len()),
+            )
+        })
+    });
+    let add = move |_| {
+        let pid = model::uuid();
+        st.cfg.update(|c| {
+            c["profiles"][&pid] = json!({"name": tr("Neues Profil"), "app": "", "pages": []});
+            let page = model::new_page(c, &pid, false);
+            c["profiles"][&pid]["pages"] = json!([page]);
+        });
+        st.goto(pid, None);
+        st.toast(tr("Profil angelegt – Namen rechts eintragen"), false, None);
+    };
+    let delete = move || {
+        let pid = st.profile.get_untracked();
+        let name = st.cfg.with_untracked(|c| s(&c["profiles"][&pid], "name").to_string());
+        st.cfg.update(|c| {
+            if let Some(o) = c["pages"].as_object_mut() {
+                o.retain(|_, p| s(p, "profile") != pid);
+            }
+            c["profiles"].as_object_mut().map(|o| o.remove(&pid));
+            if s(c, "default_profile") == pid {
+                let first = c["profiles"].as_object().and_then(|o| o.keys().next().cloned()).unwrap_or_default();
+                c["default_profile"] = json!(first);
+            }
+            // keys elsewhere that switched to this profile now point nowhere
+            if let Some(pages) = c["pages"].as_object_mut() {
+                for p in pages.values_mut() {
+                    if let Some(ks) = p["keys"].as_object_mut() {
+                        for k in ks.values_mut() {
+                            if s(&k["action"], "type") == "profile" && s(&k["action"], "profile") == pid {
+                                k.as_object_mut().map(|o| o.remove("action"));
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        let def = st.cfg.with_untracked(|c| s(c, "default_profile").to_string());
+        st.goto(def, None);
+        st.toast(&trf!("Profil „{}“ gelöscht", name), false, None);
+    };
+    view! {
+        <div class="pane" id="paneProf">
+            <div class="grp">{tr("Profil")}</div>
+            <label>
+                <span>"Name"</span>
+                <input
+                    prop:value=move || prof.get().0
+                    on:input=move |e| {
+                        let (v, p) = (event_target_value(&e), st.profile.get_untracked());
+                        st.edit(|c| c["profiles"][&p]["name"] = json!(v));
+                    }
+                />
+            </label>
+            <label>
+                <span>{tr("App (auto)")}</span>
+                <input
+                    placeholder="C:\\…\\app.exe – optional"
+                    prop:value=move || prof.get().1
+                    on:change=move |e| {
+                        let v = event_target_value(&e).trim().trim_matches('"').to_string();
+                        let p = st.profile.get_untracked();
+                        st.edit(|c| c["profiles"][&p]["app"] = json!(v));
+                    }
+                />
+            </label>
+            <p class="hint" style="margin:0">
+                {tr("Mit App-Pfad schaltet das Deck automatisch auf dieses Profil, solange die App im Vordergrund ist.")}
+            </p>
+            <div class="row">
+                <button
+                    disabled=move || prof.get().2
+                    on:click=move |_| {
+                        let p = st.profile.get_untracked();
+                        st.edit(|c| c["default_profile"] = json!(p));
+                        st.toast(&trf!("Start-Profil: {}", prof.get_untracked().0), false, None);
+                    }
+                >
+                    {tr("Als Start-Profil")}
+                </button>
+                <ConfirmButton label=tr("Löschen") confirm=tr("Wirklich löschen?") disabled=Signal::derive(move || prof.get().3 < 2) on=delete />
+            </div>
+            <div class="grp">{tr("Neu")}</div>
+            <div class="row">
+                <button on:click=add>
+                    <i class="fa-solid fa-plus"></i> {tr(" Neues Profil")}
+                </button>
+            </div>
+            <p class="hint" style="margin:0">{tr("Profile wechselst du oben über die Auswahl.")}</p>
+        </div>
+    }
+}
+
+/// Extras for the own clock on the wide key: seconds, own SVG design.
+fn own_clock_fields(st: Store, a: &Value) -> impl IntoView + use<> {
+    let seconds = a["seconds"].as_bool().unwrap_or(false);
+    let own = !s(a, "svg").is_empty();
+    let svg_input: NodeRef<leptos::html::Input> = NodeRef::new();
+    let load = move |f: web_sys::File| {
+        spawn_local(async move {
+            let text = wasm_bindgen_futures::JsFuture::from(f.text())
+                .await
+                .ok()
+                .and_then(|v| v.as_string())
+                .unwrap_or_default();
+            if text.len() > 256 * 1024 {
+                st.toast(tr("Das SVG ist zu groß (max. 256 KB)."), true, None);
+            } else if !text.contains("<svg") {
+                st.toast(tr("Das ist keine SVG-Datei."), true, None);
+            } else {
+                edit_key(st, |k| k["action"]["svg"] = json!(text));
+                st.toast(tr("Eigenes Design übernommen."), false, None);
+            }
+        });
+    };
+    view! {
+        <label>
+            <span>{tr("Sekunden anzeigen")}</span>
+            <input
+                type="checkbox"
+                prop:checked=seconds
+                on:change=move |e| {
+                    let on = event_target_checked(&e);
+                    edit_key(st, |k| k["action"]["seconds"] = json!(on));
+                }
+            />
+        </label>
+        <div class="links" style="display:flex;gap:12px;flex-wrap:wrap">
+            <a class="lnk" on:click=move |_| { if let Some(i) = svg_input.get() { i.click(); } }>
+                {tr("Eigenes Design laden (SVG) …")}
+            </a>
+            {own
+                .then(|| {
+                    view! {
+                        <a
+                            class="lnk"
+                            on:click=move |_| edit_key(st, |k| { k["action"].as_object_mut().map(|o| o.remove("svg")); })
+                        >
+                            {tr("Standard-Design")}
+                        </a>
+                    }
+                })}
+            <a class="lnk" href="/api/clock-template.svg" download="uhr-vorlage.svg">{tr("Vorlage herunterladen")}</a>
+        </div>
+        <input
+            type="file"
+            accept=".svg,image/svg+xml"
+            class="hidden"
+            node_ref=svg_input
+            on:change=move |e| {
+                let inp: web_sys::HtmlInputElement = event_target(&e);
+                if let Some(f) = inp.files().and_then(|f| f.get(0)) {
+                    load(f);
+                }
+                inp.set_value("");
+            }
+        />
+        <p class="hint" style="margin:0">
+            {if own { tr("Eigenes Design aktiv.") } else { tr("Standard-Design aktiv.") }}
+            " "
+            {tr("Ein SVG mit 432 × 196 px. Platzhalter: {HH} {MM} {SS} {:SS} {H} {hh} {AMPM} {DAY} {DD} {MO} {YYYY} {DATE} {DAYPCT} {DAYFRAC} (0–1, z. B. für scale()).")}
+        </p>
+    }
+}

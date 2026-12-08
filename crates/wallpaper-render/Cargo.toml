@@ -1,0 +1,23 @@
+[package]
+name = "wallpaper-render"
+description = "Wallpaper generator for the D200: cuts a picture into the 14 key tiles with icon, label, shadow and invert"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+# the fonts in ./fonts compiled in (native use, tests); the web UI fetches them instead
+embed-fonts = []
+
+[dependencies]
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd", "png-format"] }
+rustybuzz = "0.20"
+crc32fast = "1"
+serde_json.workspace = true
+
+[dev-dependencies]
+# tests and examples/bench.rs use the compiled-in fonts
+wallpaper-render = { path = ".", features = ["embed-fonts"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }

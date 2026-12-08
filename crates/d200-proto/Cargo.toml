@@ -1,0 +1,19 @@
+[package]
+name = "d200-proto"
+description = "Ulanzi D200 USB-HID wire protocol and firmware-safe page ZIP builder (no I/O)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+flate2 = "1"
+crc32fast = "1"
+md-5 = "0.10"
+fastrand = "2"
+
+[dev-dependencies]
+zip = { version = "2", default-features = false, features = ["deflate"] }
+proptest = "1"
