@@ -61,15 +61,15 @@ pub fn valid_id(s: &str) -> bool {
 /// Check face.json. Fatal problems are `Err`; the rest is returned with the sources that work.
 fn check(meta: &Value) -> Result<(Vec<SourceDef>, Vec<String>), String> {
     if !meta.is_object() {
-        return Err("face.json: kein JSON-Objekt".into());
+        return Err(i18n::tr("face.json: kein JSON-Objekt").into());
     }
     let format = meta["format"].as_u64().unwrap_or(FORMAT);
     if format > FORMAT {
-        return Err(format!("braucht ein neueres Deck Studio (Format {format})"));
+        return Err(i18n::trf!("braucht ein neueres Deck Studio (Format {})", format));
     }
     match meta["size"].as_str().unwrap_or("wide") {
         "wide" | "key" => {}
-        s => return Err(format!("unbekannte Größe „{s}“")),
+        s => return Err(i18n::trf!("unbekannte Größe „{}“", s)),
     }
     let mut problems = Vec::new();
     let mut types = HashMap::new();
@@ -77,13 +77,13 @@ fn check(meta: &Value) -> Result<(Vec<SourceDef>, Vec<String>), String> {
         let id = s["id"].as_str().unwrap_or("");
         let ty = s["type"].as_str().unwrap_or("text");
         if !datasrc::is_name(id) {
-            problems.push(format!("Einstellung „{id}“: ungültige ID"));
+            problems.push(i18n::trf!("Einstellung „{}“: ungültige ID", id));
         } else if !SETTING_TYPES.contains(&ty) {
-            problems.push(format!("Einstellung „{id}“: unbekannter Typ „{ty}“"));
+            problems.push(i18n::trf!("Einstellung „{}“: unbekannter Typ „{}“", id, ty));
         } else if ty == "select" && !s["options"].as_array().is_some_and(|o| !o.is_empty()) {
-            problems.push(format!("Einstellung „{id}“: select braucht options"));
+            problems.push(i18n::trf!("Einstellung „{}“: select braucht options", id));
         } else if types.insert(id, ty).is_some() {
-            problems.push(format!("Einstellung „{id}“ doppelt"));
+            problems.push(i18n::trf!("Einstellung „{}“ doppelt", id));
         }
     }
     let (sources, bad) = datasrc::parse_sources(&meta["sources"]);
@@ -93,7 +93,7 @@ fn check(meta: &Value) -> Result<(Vec<SourceDef>, Vec<String>), String> {
         .into_iter()
         .filter(|s| match s.file_setting() {
             Some(name) if types.get(name) != Some(&"file") => {
-                problems.push(format!("{}: path muss eine Einstellung vom Typ file sein", s.id));
+                problems.push(i18n::trf!("{}: path muss eine Einstellung vom Typ file sein", s.id));
                 false
             }
             _ => true,
@@ -261,7 +261,7 @@ impl Faces {
             let id = format!("custom-{}", &hex(&sha2::Sha256::digest(data))[..10]);
             let stem = Path::new(name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             let name = if stem.trim().is_empty() { i18n::tr("Eigenes Design").to_string() } else { stem };
-            let meta = json!({"format": FORMAT, "id": id, "name": name});
+            let meta = json!({"format": FORMAT, "id": id, "name": name, "size": svg_size(data)});
             (vec![("face.svg".to_string(), data.to_vec())], meta)
         } else {
             anyhow::bail!(i18n::tr("Das ist weder eine .deckface- noch eine SVG-Datei."));
@@ -422,22 +422,27 @@ impl Faces {
 }
 
 /// An empty `.deckface` to start a display from: the fields of face.json, an SVG with only a comment. On
-/// purpose no design.
-pub fn skeleton() -> anyhow::Result<Vec<u8>> {
+/// purpose no design. `size`: `wide` or `key`.
+pub fn skeleton(size: &str) -> anyhow::Result<Vec<u8>> {
+    let key = size == "key";
     let meta = json!({
         "format": FORMAT,
         "id": "meine-anzeige",
         "name": "Meine Anzeige",
         "author": "",
         "version": "1.0.0",
-        "size": "wide",
+        "size": if key { "key" } else { "wide" },
         "settings": [],
         "sources": [],
     });
-    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"432\" height=\"196\" viewBox=\"0 0 432 196\">
-                 <!-- Design for the wide key, 432 x 196. Placeholders, settings and sources: WATCHFACES.md -->
+    let (w, h) = crate::clock::dims(size);
+    let what = if key { "a normal key" } else { "the wide key" };
+    let svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\" viewBox=\"0 0 {w} {h}\">
+  <!-- Design for {what}, {w} x {h}. Placeholders, settings and sources: WATCHFACES.md -->
 </svg>
-";
+"
+    );
     let mut buf = Cursor::new(Vec::new());
     let mut z = zip::ZipWriter::new(&mut buf);
     let o = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
@@ -447,6 +452,14 @@ pub fn skeleton() -> anyhow::Result<Vec<u8>> {
     z.write_all(svg.as_bytes())?;
     z.finish()?;
     Ok(buf.into_inner())
+}
+
+/// The display size of a single SVG: `key` when it is square, else `wide`.
+fn svg_size(data: &[u8]) -> &'static str {
+    match resvg::usvg::Tree::from_data(data, &resvg::usvg::Options::default()) {
+        Ok(t) if (t.size().width() - t.size().height()).abs() < 1.0 => "key",
+        _ => "wide",
+    }
 }
 
 fn looks_like_svg(data: &[u8]) -> bool {
@@ -525,7 +538,7 @@ fn test_render(face: &Face) -> anyhow::Result<()> {
     for (k, v) in face.settings(&Map::new()) {
         data.insert(format!("setting.{k}"), v);
     }
-    let (w, h) = if face.size() == "key" { (196, 196) } else { (crate::clock::W, crate::clock::H) };
+    let (w, h) = crate::clock::dims(face.size());
     let svg = crate::clock::fill(&face.svg, &chrono::Local::now(), false, false, &data);
     crate::images::render_svg_sandboxed(svg.as_bytes(), w, h, Some(&face.dir))
         .map(|_| ())
@@ -676,9 +689,17 @@ mod tests {
     fn skeleton_imports_and_delete() {
         let root = tmp("skeleton");
         let faces = Faces::new(root.clone());
-        let Import::Done(id) = faces.import(&skeleton().unwrap(), "", false).unwrap() else { panic!() };
+        let Import::Done(id) = faces.import(&skeleton("key").unwrap(), "", false).unwrap() else { panic!() };
         assert_eq!(id, "meine-anzeige");
+        assert_eq!(faces.get(&id).unwrap().size(), "key");
+        assert!(faces.get(&id).unwrap().svg.contains("width=\"196\" height=\"196\""));
+        let Import::Done(_) = faces.import(&skeleton("wide").unwrap(), "", true).unwrap() else { panic!() };
+        assert_eq!(faces.get(&id).unwrap().size(), "wide");
         assert!(faces.get(&id).unwrap().sources.is_empty());
+        let square = r#"<svg xmlns="http://www.w3.org/2000/svg" width="196" height="196"><text>{HH}</text></svg>"#;
+        let Import::Done(sq) = faces.import(square.as_bytes(), "q.svg", false).unwrap() else { panic!() };
+        assert_eq!(faces.get(&sq).unwrap().size(), "key", "a square SVG is a display for normal keys");
+        faces.delete(&sq).unwrap();
         assert!(faces.dir(&id).is_some());
         faces.delete(&id).unwrap();
         assert!(faces.get(&id).is_err() && faces.dir(&id).is_none());

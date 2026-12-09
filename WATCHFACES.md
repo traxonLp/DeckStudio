@@ -1,13 +1,13 @@
 # Eigene Anzeigen: Referenz
 
-Deck Studio kann die breite Taste (3_2, das „kleine Fenster“) selbst zeichnen: aus einem **SVG-Design** mit
+Deck Studio kann Tasten selbst zeichnen, die breite Taste (3_2, das „kleine Fenster“) ebenso wie normale Tasten:
+aus einem **SVG-Design** mit
 Platzhaltern, gefüllt mit der Uhrzeit, mit **Einstellungen** und mit Werten aus **Datenquellen** (JSON oder Text, aus
 dem Netz oder aus einer lokalen Datei). Design und Quellen stecken zusammen in einer **Anzeige-Datei** (`.deckface`),
 die man importiert und weitergibt. Deck Studio liefert dafür nur das Framework, keine fertigen Anzeigen für bestimmte
 Dienste.
 
-Diese Datei beschreibt, was es gibt. Was geplant ist (Anzeigen auf normalen Tasten), steht hier erst, wenn es gebaut
-ist.
+Diese Datei beschreibt, was es gibt. Geplantes steht hier erst, wenn es gebaut ist.
 
 - [Überblick](#überblick)
 - [Wo eine Anzeige konfiguriert wird](#wo-eine-anzeige-konfiguriert-wird)
@@ -30,7 +30,7 @@ ist.
 ```
  Datenquellen ──► Feldpfade ──► Werte ─┐
  (http/Datei)     lines[id=x].y        │
-                                       ├──► Platzhalter im SVG ──► resvg ──► PNG 432×196 ──► Taste 3_2
+                                       ├──► Platzhalter im SVG ──► resvg ──► PNG ──► Taste
  Einstellungen ────────────────────────┤    {quelle.feld|format}
  Uhrzeit ──────────────────────────────┘    {setting.name} {HH}:{MM}
 ```
@@ -42,7 +42,8 @@ ist.
 
 ## Wo eine Anzeige konfiguriert wird
 
-Die breite Taste 3_2 zeigt eine Anzeige, wenn ihre Aktion eine nennt:
+Eine Taste zeigt eine Anzeige, wenn ihre Aktion eine nennt. Die breite Taste 3_2 (432 × 196) zeigt sie als ihr
+kleines Fenster:
 
 ```json
 {
@@ -54,29 +55,40 @@ Die breite Taste 3_2 zeigt eine Anzeige, wenn ihre Aktion eine nennt:
 }
 ```
 
+Eine normale Taste (196 × 196) mit der Aktion `face`:
+
+```json
+{ "type": "face", "seconds": false, "face": "divine-kurs", "settings": { "league": "Settlers" } }
+```
+
 | Feld | Bedeutung | in der Oberfläche |
 |---|---|---|
-| `mode: 3` | „Eigene Uhr“ im kleinen Fenster | Taste 3_2 → Aktion „Kleines Fenster“ → Anzeige „Eigene Uhr“ |
+| `mode: 3` | „Eigene Anzeige“ im kleinen Fenster (nur Taste 3_2) | Taste 3_2 → Aktion „Kleines Fenster“ → Anzeige „Eigene Anzeige“ |
+| `type: "face"` | Anzeige auf einer normalen Taste | Aktion „Eigene Anzeige“ (bei Taste 3_2 wird daraus das kleine Fenster) |
 | `seconds` | Sekunden zeigen, jede Sekunde neu zeichnen | „Sekunden anzeigen“ |
-| `face` | ID einer [installierten Anzeige](#anzeige-datei-deckface); fehlt sie, zeigt die Taste die eingebaute Uhr | Klick auf eine Anzeige in der Auswahl, „Standard-Uhr“ |
+| `face` | ID einer [installierten Anzeige](#anzeige-datei-deckface) in der Größe der Taste; fehlt sie, zeigt die Taste die eingebaute Uhr | Klick auf eine Anzeige in der Auswahl, „Standard-Uhr“ |
 | `settings` | Werte der Einstellungen, `ID → Wert`. Was fehlt, kommt aus `default` in `face.json`. | Abschnitt „Einstellungen“ |
 
-Die Werte gehören zur Taste, nicht zur Datei: Dieselbe Anzeige kann auf zwei Seiten verschiedene Werte zeigen. Wer
+Die Werte gehören zur Taste, nicht zur Datei: Dieselbe Anzeige kann auf zwei Tasten verschiedene Werte zeigen. Wer
 eine andere Anzeige wählt, verwirft die Werte der bisherigen.
 
-**In der Oberfläche** (Taste 3_2, Anzeige „Eigene Uhr“):
+Ein **Druck auf die Taste** holt die Daten ihrer Quellen sofort neu (wie „Jetzt abrufen“). Die Beschriftung einer
+normalen Taste zeichnet das Gerät über das Bild; für Anzeigen bleibt sie meist leer.
 
-- **Auswahl**: alle installierten Anzeigen mit Vorschau (`preview.png`, sonst das Design mit den Vorgaben und ohne
-  Daten), Name, Version und abgefragten Hosts im Tooltip. Das × löscht eine Anzeige nach einem zweiten Klick; Tasten,
-  die sie zeigen, fallen auf die eingebaute Uhr zurück.
+**In der Oberfläche** (Aktion „Eigene Anzeige“, bei Taste 3_2 „Kleines Fenster“ → „Eigene Anzeige“):
+
+- **Auswahl**: die installierten Anzeigen in der Größe der Taste mit Vorschau (`preview.png`, sonst das Design mit
+  den Vorgaben und ohne Daten), Name, Version und abgefragten Hosts im Tooltip. Das × löscht eine Anzeige nach einem
+  zweiten Klick; Tasten, die sie zeigen, fallen auf die eingebaute Uhr zurück.
 - **Einstellungen**: ein Feld je Eintrag in `settings`, beschriftet mit `label`. Ein leeres Feld bedeutet die Vorgabe
   (steht grau im Feld). Bei `file` öffnet der Ordner-Knopf den Dateidialog von Windows.
 - **Datenquellen**: je Quelle eine Zeile, z. B. „poe · poe.ninja … vor 3 min“ oder die Fehlermeldung, alle 5 Sekunden
   aktualisiert. „Jetzt abrufen“ holt sofort neu, unabhängig von `every`.
 - **Links**: „Anzeige laden (.deckface, SVG) …“, „Als .deckface speichern“, „Ordner öffnen“ (der Ordner der Anzeige,
   zum Bearbeiten), „Gerüst herunterladen“ (eine leere `.deckface` zum Anfangen), „Vorlage herunterladen“ (das SVG der
-  eingebauten Uhr).
-- **Drag & Drop**: Eine `.deckface` auf die breite Taste ziehen installiert sie und zeigt sie dort an.
+  eingebauten Uhr). Gerüst und Vorlage haben die Größe der gewählten Taste.
+- **Drag & Drop**: Eine `.deckface` auf eine Taste ziehen installiert sie und zeigt sie dort an, wenn die Größe passt.
+  Sonst ist sie nur installiert, und eine Meldung sagt, für welche Tasten sie gemacht ist.
 
 Ältere Versionen hatten das Design (`svg`) und die Quellen (`sources`) direkt in der Aktion. Deck Studio macht daraus
 beim Start eine Anzeige `custom-…` und trägt sie als `face` ein.
@@ -118,7 +130,7 @@ Die Dateien dürfen auch in einem Ordner im ZIP liegen (`meine-anzeige/face.json
 | `id` | ja | Eindeutiger Name, zugleich der Ordnername: `a-z`, `0-9`, `-`, `_`, `.`, höchstens 64 Zeichen, beginnt mit Buchstabe oder Ziffer |
 | `name` | nein | Anzeigename, sonst die `id` |
 | `author`, `version` | nein | frei, für die Auswahl. `version` erscheint in der Rückfrage beim Ersetzen. |
-| `size` | nein | `wide` (432 × 196, Vorgabe) oder `key` (196 × 196). Die breite Taste zeigt nur `wide`. |
+| `size` | nein | `wide` (432 × 196, Vorgabe) für die breite Taste oder `key` (196 × 196) für normale Tasten. Jede Taste zeigt nur Anzeigen ihrer Größe. |
 | `settings` | nein | Liste der Einstellungen (unten) |
 | `sources` | nein | Liste der [Datenquellen](#datenquellen) |
 
@@ -138,13 +150,15 @@ wählt.
 
 ### Import und Export
 
-- **Import**: „Anzeige laden (.deckface, SVG) …“ bei der breiten Taste oder die Datei auf die Taste ziehen. Deck Studio prüft die Datei, entpackt sie
+- **Import**: „Anzeige laden (.deckface, SVG) …“ bei einer Taste mit eigener Anzeige oder die Datei auf die Taste
+  ziehen. Deck Studio prüft die Datei, entpackt sie
   nach `faces\<id>\` im Datenordner und zeichnet das Design einmal zur Probe. Was dabei scheitert, wird nicht
   installiert, eine vorhandene Anzeige bleibt dann unverändert.
 - **Gleiche `id`**: Die Oberfläche fragt, ob die installierte Anzeige ersetzt werden soll, und nennt beide Versionen.
   Ersetzt wird der ganze Ordner.
-- **Einzelnes SVG**: wird zu einer Anzeige `custom-<Prüfsumme>` ohne Quellen, mit dem Dateinamen als `name`. Dasselbe
-  SVG ein zweites Mal ergibt dieselbe Anzeige.
+- **Einzelnes SVG**: wird zu einer Anzeige `custom-<Prüfsumme>` ohne Quellen, mit dem Dateinamen als `name`. Ein
+  quadratisches SVG wird `key`, jedes andere `wide`. Dasselbe SVG ein zweites Mal ergibt dieselbe Anzeige. (Ein SVG,
+  das auf eine normale Taste gezogen wird, wird deren Bild, keine Anzeige.)
 - **Export**: „Als .deckface speichern“ packt die Anzeige der Taste. Die Werte der Taste werden darin zu den neuen
   `default`-Werten, außer bei `file`- und `secret`-Einstellungen (Pfade auf diesem Rechner, Tokens).
 - **Entwerfen**: „Gerüst herunterladen“, importieren, „Ordner öffnen“. Ändert sich `face.svg` oder `face.json` in
@@ -155,8 +169,9 @@ oder Laufwerksbuchstaben.
 
 ## Design (SVG)
 
-- **Größe 432 × 196.** Andere Größen werden mit gleichem Seitenverhältnis eingepasst und zentriert, der Rest bleibt
-  transparent (auf dem Gerät schwarz). Am einfachsten: `width="432" height="196"` oder `viewBox="0 0 432 196"`.
+- **Größe 432 × 196** (`size: "wide"`) **oder 196 × 196** (`size: "key"`). Andere Größen werden mit gleichem
+  Seitenverhältnis eingepasst und zentriert, der Rest bleibt transparent (auf dem Gerät schwarz). Am einfachsten:
+  `width="432" height="196"` bzw. `width="196" height="196"`.
 - **Höchstens 256 KB**.
 - Gezeichnet wird mit [resvg](https://github.com/linebender/resvg): statisches SVG 1.1 und große Teile von SVG 2,
   Verläufe, Masken, Filter, Text. **Nicht** unterstützt: JavaScript, Animationen (SMIL/CSS), `pathLength`.
@@ -336,7 +351,8 @@ bleibt das Feld leer, siehe [Fehlersuche](#fehlersuche).
 
 ## Wann neu gezeichnet wird
 
-Die Taste 3_2 wird neu gezeichnet und als Teil-Update (~16 KB, nur diese Taste) gesendet:
+Jede Taste der aktuellen Seite mit einer Anzeige wird neu gezeichnet und als Teil-Update (nur die Tasten, deren Bild
+sich geändert hat; ~16 KB für die breite Taste) gesendet:
 
 - jede Sekunde, wenn „Sekunden anzeigen“ an ist,
 - sonst zu jeder vollen Minute,
@@ -367,7 +383,7 @@ Designs und Quellenbeschreibungen können von anderen stammen. Deshalb gilt:
 |---|---|
 | Platzhalter steht roh im Bild (`{poe.divine}`) | Quellen-ID unbekannt: Tippfehler, oder die Quelle ist ungültig (`deckd.log`: „Anzeige <id>: …“) |
 | `–` statt Wert | noch nicht geladen, Pfad passt nicht, oder Abruf fehlgeschlagen. `{quelle.@error}` ins Design setzen. |
-| eingebaute Uhr statt der Anzeige | SVG nicht lesbar, Anzeige nicht installiert oder `size` ist `key`; Meldung im Protokoll |
+| eingebaute Uhr statt der Anzeige | SVG nicht lesbar, Anzeige nicht installiert oder `size` passt nicht zur Taste; Meldung im Protokoll |
 | Import abgelehnt | Die Meldung nennt den Grund (fehlende Datei, ungültige `id`, Quelle, Pfad, Größe) |
 | Wert ändert sich nicht | `every` abwarten; `{quelle.@age}` zeigt das Alter |
 | Text in falscher Schrift | Schrift nicht installiert; Ausweichschriften in `font-family` angeben |
@@ -381,7 +397,7 @@ Deck Studio dort einmal geöffnet war):
 
 **Installierte Anzeigen**: `GET /api/faces` listet sie mit Name, Version, abgefragten Hosts, Problemen und `used`
 (Zahl der Tasten). Den Zustand der Quellen einer Taste zeigt die Oberfläche unter „Datenquellen“
-(`GET /api/faces/status?page=…&key=3_2`).
+(`GET /api/faces/status?page=…&key=…`, z. B. `key=3_2`).
 
 **Protokoll** (`logs\deckd.log` im Datenordner): ungültige Quellen und Einstellungen („Anzeige <id>: …“, einmal pro
 Änderung der Dateien),
@@ -445,6 +461,6 @@ Ergebnis: „Covens · 21:43“, darunter groß `208` (Chaos je Divine) und `1.1
 | `crates/deckd/src/faces.rs` | `.deckface`: `face.json` prüfen, laden (mit Neuladen bei Änderung), Import, Export, Tests |
 | `crates/deckd/src/clock.rs` | Platzhalter einsetzen, eingebautes Design, Rendern |
 | `crates/deckd/src/images.rs` | `render_svg_sandboxed`: resvg, Bilder nur aus dem Ordner der Anzeige |
-| `crates/deckd/src/studio.rs` | `clock_loop` (wann gezeichnet wird), `own_clock_png` (Anzeige, Quellen und Einstellungen zusammenführen), `migrate_inline_designs` |
-| `crates/deckd/src/http.rs` | `GET /api/clock.png` (Vorschau), `/api/clock-template.svg`, `/api/datasources`, `GET /api/faces`, `/api/faces/preview.png?id=`, `/api/faces/status?page=&key=`, `/api/faces/export?page=&key=`, `/api/faces/skeleton.deckface`; `POST /api/faces/import?name=&replace=1`, `/api/faces/delete`, `/api/faces/refresh`, `/api/faces/open`, `/api/pick-file` |
+| `crates/deckd/src/studio.rs` | `face_action` (welche Aktion eine Anzeige zeigt), `clock_loop` (wann gezeichnet wird), `face_png` (Anzeige, Quellen und Einstellungen zusammenführen), `migrate_inline_designs` |
+| `crates/deckd/src/http.rs` | `GET /api/clock.png?page=&key=` (Vorschau), `/api/clock-template.svg?size=`, `/api/datasources`, `GET /api/faces`, `/api/faces/preview.png?id=&size=`, `/api/faces/status?page=&key=`, `/api/faces/export?page=&key=`, `/api/faces/skeleton.deckface?size=`; `POST /api/faces/import?name=&replace=1`, `/api/faces/delete`, `/api/faces/refresh`, `/api/faces/open`, `/api/pick-file` |
 | `crates/studio-ui/src/faces.rs` | Oberfläche: Auswahl, Einstellungsformular, Quellenstatus, Import mit Rückfrage, Drag & Drop (`deck.rs`) |

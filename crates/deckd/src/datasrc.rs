@@ -353,13 +353,13 @@ impl SourceDef {
     pub fn parse(v: &Value) -> Result<SourceDef, String> {
         let id = v["id"].as_str().unwrap_or("").to_string();
         if !is_name(&id) || id == "setting" {
-            return Err(format!("Ungültige Quellen-ID „{id}“"));
+            return Err(i18n::trf!("Ungültige Quellen-ID „{}“", id));
         }
         let ty = v["type"].as_str().unwrap_or("http-json");
-        let kind = Kind::parse(ty).ok_or_else(|| format!("{id}: unbekannter Typ „{ty}“"))?;
+        let kind = Kind::parse(ty).ok_or_else(|| i18n::trf!("{}: unbekannter Typ „{}“", id, ty))?;
         let target = v[if kind.is_file() { "path" } else { "url" }].as_str().unwrap_or("").trim().to_string();
         if target.is_empty() {
-            return Err(format!("{id}: {} fehlt", if kind.is_file() { "path" } else { "url" }));
+            return Err(i18n::trf!("{}: {} fehlt", id, if kind.is_file() { "path" } else { "url" }));
         }
         let every = v["every"].as_u64().unwrap_or(if kind.is_file() { FILE_EVERY } else { DEFAULT_EVERY });
         let every = if kind.is_file() { every.max(1) } else { every.max(MIN_EVERY) };
@@ -367,15 +367,15 @@ impl SourceDef {
         for (name, path) in v["fields"].as_object().into_iter().flatten() {
             let path = path.as_str().unwrap_or("");
             if !is_name(name) || name.starts_with('@') || parse_path(path).is_none() {
-                return Err(format!("{id}: ungültiges Feld „{name}“"));
+                return Err(i18n::trf!("{}: ungültiges Feld „{}“", id, name));
             }
             fields.push((name.clone(), path.to_string()));
         }
         let mut headers = Vec::new();
         if let Some(h) = v.get("headers").filter(|h| !h.is_null()) {
-            let h = h.as_object().ok_or_else(|| format!("{id}: headers muss ein Objekt sein"))?;
+            let h = h.as_object().ok_or_else(|| i18n::trf!("{}: headers muss ein Objekt sein", id))?;
             if kind.is_file() && !h.is_empty() {
-                return Err(format!("{id}: headers gibt es nur bei http-*"));
+                return Err(i18n::trf!("{}: headers gibt es nur bei http-*", id));
             }
             for (name, val) in h {
                 let ok = !name.is_empty()
@@ -385,7 +385,7 @@ impl SourceDef {
                 let val = val.as_str().filter(|v| v.len() <= 2000);
                 match val {
                     Some(val) if ok => headers.push((name.clone(), val.to_string())),
-                    _ => return Err(format!("{id}: Header „{name}“ nicht erlaubt")),
+                    _ => return Err(i18n::trf!("{}: Header „{}“ nicht erlaubt", id, name)),
                 }
             }
         }
@@ -414,23 +414,23 @@ impl SourceDef {
                 .strip_prefix("{setting.")
                 .and_then(|r| r.strip_suffix('}'))
                 .filter(|n| is_name(n))
-                .ok_or_else(|| format!("{}: path muss genau {{setting.…}} sein", self.id))?;
+                .ok_or_else(|| i18n::trf!("{}: path muss genau {setting.…} sein", self.id))?;
             let p = setting(name)?;
             if p.trim().is_empty() {
-                return Err(format!("Einstellung „{name}“ ist leer"));
+                return Err(i18n::trf!("Einstellung „{}“ ist leer", name));
             }
             if !std::path::Path::new(&p).is_absolute() {
-                return Err(format!("{}: Pfad muss absolut sein", self.id));
+                return Err(i18n::trf!("{}: Pfad muss absolut sein", self.id));
             }
             return Ok(p);
         }
         let url = fill_settings(&self.target, settings, true)?;
         if url.contains('{') || url.contains('}') {
-            return Err(format!("{}: in URLs sind nur {{setting.…}}-Platzhalter erlaubt", self.id));
+            return Err(i18n::trf!("{}: in URLs sind nur {setting.…}-Platzhalter erlaubt", self.id));
         }
-        let u = url::Url::parse(&url).map_err(|e| format!("{}: URL ungültig ({e})", self.id))?;
+        let u = url::Url::parse(&url).map_err(|e| i18n::trf!("{}: URL ungültig ({})", self.id, e))?;
         if !matches!(u.scheme(), "http" | "https") {
-            return Err(format!("{}: nur http(s)-URLs", self.id));
+            return Err(i18n::trf!("{}: nur http(s)-URLs", self.id));
         }
         Ok(url)
     }
@@ -442,10 +442,10 @@ impl SourceDef {
             .map(|(n, v)| {
                 let v = fill_settings(v, settings, false)?;
                 if v.contains(['{', '}']) {
-                    return Err(format!("{}: in Headern sind nur {{setting.…}}-Platzhalter erlaubt", self.id));
+                    return Err(i18n::trf!("{}: in Headern sind nur {setting.…}-Platzhalter erlaubt", self.id));
                 }
                 if v.contains(['\r', '\n']) {
-                    return Err(format!("{}: Header „{n}“ enthält einen Zeilenumbruch", self.id));
+                    return Err(i18n::trf!("{}: Header „{}“ enthält einen Zeilenumbruch", self.id, n));
                 }
                 Ok((n.clone(), v))
             })
@@ -471,7 +471,7 @@ impl SourceDef {
 fn setting_text(settings: &Map<String, Value>, name: &str) -> Result<String, String> {
     match settings.get(name) {
         Some(Value::String(s)) => Ok(s.clone()),
-        Some(Value::Null) | None => Err(format!("Einstellung „{name}“ ist leer")),
+        Some(Value::Null) | None => Err(i18n::trf!("Einstellung „{}“ ist leer", name)),
         Some(v) => Ok(v.to_string()),
     }
 }
@@ -512,7 +512,7 @@ pub fn parse_sources(v: &Value) -> (Vec<SourceDef>, Vec<String>) {
     let mut bad = Vec::new();
     for s in v.as_array().into_iter().flatten() {
         match SourceDef::parse(s) {
-            Ok(d) if ok.iter().any(|o: &SourceDef| o.id == d.id) => bad.push(format!("Quelle „{}“ doppelt", d.id)),
+            Ok(d) if ok.iter().any(|o: &SourceDef| o.id == d.id) => bad.push(i18n::trf!("Quelle „{}“ doppelt", d.id)),
             Ok(d) => ok.push(d),
             Err(e) => bad.push(e),
         }
@@ -562,7 +562,7 @@ fn read_limited(r: impl Read) -> Result<Vec<u8>, String> {
     let mut buf = Vec::new();
     r.take(MAX_BODY + 1).read_to_end(&mut buf).map_err(|e| e.to_string())?;
     if buf.len() as u64 > MAX_BODY {
-        return Err("Antwort größer als 2 MB".into());
+        return Err(i18n::tr("Antwort größer als 2 MB").into());
     }
     Ok(buf)
 }
@@ -570,7 +570,7 @@ fn read_limited(r: impl Read) -> Result<Vec<u8>, String> {
 fn decode(kind: Kind, body: &[u8]) -> Result<Value, String> {
     if kind.is_json() {
         let body = body.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(body);
-        serde_json::from_slice(body).map_err(|e| format!("kein JSON ({e})"))
+        serde_json::from_slice(body).map_err(|e| i18n::trf!("kein JSON ({})", e))
     } else {
         let t = String::from_utf8_lossy(body);
         let t = t.trim_start_matches('\u{feff}').trim();
@@ -586,12 +586,12 @@ fn fetch(
     mtime: Option<SystemTime>,
 ) -> Result<Option<(Value, Option<SystemTime>)>, String> {
     if kind.is_file() {
-        let meta = std::fs::metadata(target).map_err(|e| format!("Datei nicht lesbar ({e})"))?;
+        let meta = std::fs::metadata(target).map_err(|e| i18n::trf!("Datei nicht lesbar ({})", e))?;
         let m = meta.modified().ok();
         if m.is_some() && m == mtime {
             return Ok(None);
         }
-        let f = std::fs::File::open(target).map_err(|e| format!("Datei nicht lesbar ({e})"))?;
+        let f = std::fs::File::open(target).map_err(|e| i18n::trf!("Datei nicht lesbar ({})", e))?;
         return Ok(Some((decode(kind, &read_limited(f)?)?, m)));
     }
     let mut req = client().get(target);
@@ -600,9 +600,9 @@ fn fetch(
     }
     let r = req.send().map_err(|e| {
         if e.is_timeout() {
-            "Zeitüberschreitung".to_string()
+            i18n::tr("Zeitüberschreitung").to_string()
         } else {
-            format!("nicht erreichbar ({})", e.without_url())
+            i18n::trf!("nicht erreichbar ({})", e.without_url())
         }
     })?;
     if !r.status().is_success() {

@@ -445,6 +445,8 @@ button.reset:hover { color:#fff; border-color:var(--line); transform:rotate(-180
 .wps .hint { grid-column:1 / -1; margin:0; }
 /* own displays on the wide key (faces.rs) */
 .wps.faces .wp img, .wps.faces .wp .go { aspect-ratio:432/196; }
+.wps.faces.key { grid-template-columns:repeat(3, minmax(0, 1fr)); }
+.wps.faces.key .wp img, .wps.faces.key .wp .go { aspect-ratio:1; }
 .wp.broken img { opacity:.3; }
 .wp.broken { cursor:default; }
 .hint.warn, .srcs .warn { color:var(--warn); }
@@ -452,6 +454,9 @@ button.reset:hover { color:#fff; border-color:var(--line); transform:rotate(-180
 .srcs .src { display:flex; gap:10px; justify-content:space-between; color:var(--muted); min-width:0; }
 .srcs .src b { flex:0 0 auto; max-width:55%; font-weight:500; color:var(--fg); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .srcs .src span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:right; }
+/* an error is read in full: below the name, wrapped */
+.srcs .src:has(.warn) { flex-direction:column; gap:2px; }
+.srcs .src span.warn { white-space:normal; text-align:left; overflow-wrap:anywhere; }
 .pfoot { display:flex; gap:18px; padding:14px 20px; border-top:1px solid var(--line); color:var(--dim); font-size:9px; letter-spacing:.14em; text-transform:uppercase; flex-wrap:wrap; }
 .pfoot b { color:var(--fg); font-weight:500; font-variant-numeric:tabular-nums; }
 

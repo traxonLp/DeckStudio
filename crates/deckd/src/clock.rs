@@ -1,6 +1,6 @@
-//! Own display on the wide key (reference for design authors: WATCHFACES.md). The firmware clock has a
-//! fixed look, so Deck Studio draws the key itself from an SVG template and sends it as the wide key's
-//! background image, once a minute (or second) and when its data changes.
+//! Own displays (reference for design authors: WATCHFACES.md). The firmware clock has a fixed look, so
+//! Deck Studio draws the key itself from an SVG template and sends it as the key's image (on the wide key
+//! as its background image), once a minute (or second) and when its data changes.
 //!
 //! Placeholders in a template (all plain text, safe inside SVG text and attributes):
 //! `{HH}` hour 00-23, `{H}` hour 0-23, `{hh}` hour 01-12, `{AMPM}` AM/PM, `{MM}` minute, `{SS}` second,
@@ -24,6 +24,13 @@ use crate::{datasrc, images};
 /// Size of the wide key image.
 pub const W: u32 = 432;
 pub const H: u32 = 196;
+/// Size of a normal key image.
+pub const KEY: u32 = 196;
+
+/// Image size for a display size of face.json (`wide` or `key`).
+pub fn dims(size: &str) -> (u32, u32) {
+    if size == "key" { (KEY, KEY) } else { (W, H) }
+}
 
 /// The built-in design, also the starting point for own ones (GET /api/clock-template.svg).
 pub const DEFAULT_TEMPLATE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="432" height="196" viewBox="0 0 432 196">
@@ -41,6 +48,29 @@ pub const DEFAULT_TEMPLATE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" w
   <text x="216" y="182" text-anchor="middle" font-family="Segoe UI, Arial" font-size="22" fill="#9aa3b5">{DAY}, {DATE}</text>
 </svg>
 "##;
+
+/// The built-in design for a normal key.
+pub const DEFAULT_KEY_TEMPLATE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="196" height="196" viewBox="0 0 196 196">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#141a2e"/>
+      <stop offset="1" stop-color="#05070d"/>
+    </linearGradient>
+  </defs>
+  <rect width="196" height="196" fill="url(#bg)"/>
+  <g transform="translate(28 110)">
+    <rect width="140" height="4" rx="2" fill="#8ab4ff" transform="scale({DAYFRAC} 1)"/>
+  </g>
+  <text x="98" y="90" text-anchor="middle" font-family="Segoe UI, Arial" font-weight="600" font-size="54" fill="#ffffff">{HH}:{MM}<tspan font-size="24" fill="#8ab4ff">{:SS}</tspan></text>
+  <text x="98" y="148" text-anchor="middle" font-family="Segoe UI, Arial" font-size="20" fill="#9aa3b5">{DAY}</text>
+  <text x="98" y="174" text-anchor="middle" font-family="Segoe UI, Arial" font-size="20" fill="#9aa3b5">{DATE}</text>
+</svg>
+"##;
+
+/// The built-in design for a display size.
+pub fn default_template(size: &str) -> &'static str {
+    if size == "key" { DEFAULT_KEY_TEMPLATE } else { DEFAULT_TEMPLATE }
+}
 
 const DAYS: [&str; 7] = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"];
 const DAYS_EN: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
@@ -220,9 +250,10 @@ pub fn fill(
     fill_data(&svg, data, english)
 }
 
-/// The clock as PNG (W x H). `template`: an own SVG design, None for the built-in one. `dir`: the
-/// display's folder, the only place its `<image>` elements may load files from.
+/// The display as PNG in the size of `size` (`wide` or `key`). `template`: an own SVG design, None for
+/// the built-in one. `dir`: the display's folder, the only place its `<image>` elements may load files from.
 pub fn png(
+    size: &str,
     template: Option<&str>,
     dir: Option<&std::path::Path>,
     now: &chrono::DateTime<Local>,
@@ -230,8 +261,9 @@ pub fn png(
     english: bool,
     data: &HashMap<String, Value>,
 ) -> anyhow::Result<Vec<u8>> {
-    let svg = fill(template.unwrap_or(DEFAULT_TEMPLATE), now, seconds, english, data);
-    Ok(images::encode_png(&images::render_svg_sandboxed(svg.as_bytes(), W, H, dir)?))
+    let svg = fill(template.unwrap_or(default_template(size)), now, seconds, english, data);
+    let (w, h) = dims(size);
+    Ok(images::encode_png(&images::render_svg_sandboxed(svg.as_bytes(), w, h, dir)?))
 }
 
 #[cfg(test)]
@@ -298,10 +330,14 @@ mod tests {
         for tpl in
             [None, Some(r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="5"><text>{HH}</text></svg>"#)]
         {
-            let img = image::load_from_memory(&png(tpl, None, &t, true, false, &HashMap::new()).unwrap()).unwrap();
+            let img =
+                image::load_from_memory(&png("wide", tpl, None, &t, true, false, &HashMap::new()).unwrap()).unwrap();
             assert_eq!((img.width(), img.height()), (W, H));
+            let img =
+                image::load_from_memory(&png("key", tpl, None, &t, true, false, &HashMap::new()).unwrap()).unwrap();
+            assert_eq!((img.width(), img.height()), (KEY, KEY));
         }
-        assert!(png(Some("no svg"), None, &t, false, false, &HashMap::new()).is_err());
+        assert!(png("wide", Some("no svg"), None, &t, false, false, &HashMap::new()).is_err());
         // a design can not read files from this computer
         let f = std::env::temp_dir().join(format!("deckd-clock-{}.png", std::process::id()));
         std::fs::write(&f, images::encode_png(&image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]))))
@@ -310,7 +346,8 @@ mod tests {
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="432" height="196"><image href="{}" width="432" height="196"/></svg>"#,
             f.to_string_lossy().replace('\\', "/")
         );
-        let img = image::load_from_memory(&png(Some(&tpl), None, &t, false, false, &HashMap::new()).unwrap()).unwrap();
+        let img = image::load_from_memory(&png("wide", Some(&tpl), None, &t, false, false, &HashMap::new()).unwrap())
+            .unwrap();
         assert_eq!(img.to_rgba8().get_pixel(200, 100)[3], 0, "local image must not be drawn");
         let _ = std::fs::remove_file(&f);
     }

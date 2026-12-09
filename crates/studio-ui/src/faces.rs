@@ -1,6 +1,6 @@
-//! Own displays on the wide key (mode 3 of the small window): the installed displays to choose from,
-//! the settings of the chosen one, the state of its data sources, import and export. Reference for
-//! authors: WATCHFACES.md.
+//! Own displays (wide key: mode 3 of the small window, other keys: action `face`): the installed
+//! displays of the key's size to choose from, the settings of the chosen one, the state of its data
+//! sources, import and export. Reference for authors: WATCHFACES.md.
 
 use std::time::Duration;
 
@@ -10,12 +10,12 @@ use leptos::task::spawn_local;
 use serde_json::{Value, json};
 
 use crate::api;
-use crate::model::{WIDE, s};
+use crate::model::{self, WIDE, s};
 use crate::panel::edit_key;
 use crate::store::Store;
 
-/// Install a `.deckface` or an SVG and show it on the selected key (the wide key). A display with the same
-/// id is replaced only after the question in the key panel (`face_ask`).
+/// Install a `.deckface` or an SVG and show it on the selected key if it has the key's size. A display with
+/// the same id is replaced only after the question in the key panel (`face_ask`).
 pub fn import(st: Store, f: web_sys::File, replace: bool) {
     spawn_local(async move {
         let q = format!("/api/faces/import?name={}{}", api::enc(&f.name()), if replace { "&replace=1" } else { "" });
@@ -29,15 +29,33 @@ pub fn import(st: Store, f: web_sys::File, replace: bool) {
                     v("version")
                 );
                 // the question is part of the own-display fields: make sure the key shows them
-                edit_key(st, own_display);
+                let wide = st.key.get_untracked() == WIDE;
+                edit_key(st, |k| own_display(k, wide));
                 st.face_ask.set(Some((f, msg)));
             }
             Ok(r) if r["error"].is_null() && r["id"].is_string() => {
                 st.face_ask.set(None);
                 st.face_bust.update(|n| *n += 1);
                 st.load_faces().await;
-                use_face(st, s(&r, "id"));
-                st.toast(tr("Anzeige übernommen."), false, None);
+                let id = s(&r, "id");
+                let size =
+                    st.faces.with_untracked(|l| l.iter().find(|f| f["id"] == id).map(|f| s(f, "size").to_string()));
+                match size.as_deref() {
+                    Some("wide") if st.key.get_untracked() != WIDE => st.toast(
+                        tr("Anzeige installiert. Sie ist für die breite Taste gemacht und passt nicht auf diese Taste."),
+                        true,
+                        None,
+                    ),
+                    Some("key") if st.key.get_untracked() == WIDE => st.toast(
+                        tr("Anzeige installiert. Sie ist für normale Tasten gemacht und passt nicht auf die breite Taste."),
+                        true,
+                        None,
+                    ),
+                    _ => {
+                        use_face(st, id);
+                        st.toast(tr("Anzeige übernommen."), false, None);
+                    }
+                }
             }
             Ok(r) => st.toast(&trf!("Anzeige: {}", s(&r, "error")), true, None),
             Err(e) => st.toast(&trf!("Anzeige: {}", e), true, None),
@@ -45,18 +63,19 @@ pub fn import(st: Store, f: web_sys::File, replace: bool) {
     });
 }
 
-/// The key's action becomes "small window: own display", keeping it if it is one already.
-fn own_display(k: &mut Value) {
-    let a = &k["action"];
-    if a["type"] != "smallwindow" || a["mode"].as_i64() != Some(3) {
-        k["action"] = json!({"type": "smallwindow", "mode": 3});
+/// The key's action becomes "own display" (on the wide key: its small window), keeping it if it is one
+/// already.
+fn own_display(k: &mut Value, wide: bool) {
+    if !model::is_face(&k["action"], if wide { WIDE } else { "" }) {
+        k["action"] = if wide { json!({"type": "smallwindow", "mode": 3}) } else { json!({"type": "face"}) };
     }
 }
 
 /// Show display `id` on the selected key ("" = the built-in clock). The values of another display go.
 fn use_face(st: Store, id: &str) {
+    let wide = st.key.get_untracked() == WIDE;
     edit_key(st, |k| {
-        own_display(k);
+        own_display(k, wide);
         if s(&k["action"], "face") == id {
             return;
         }
@@ -80,8 +99,9 @@ fn text_of(v: &Value) -> String {
     }
 }
 
-/// Fields for the own display of the wide key. `v`: the key.
+/// Fields for the own display of the selected key. `v`: the key.
 pub fn fields(st: Store, v: Memo<Value>) -> impl IntoView {
+    let size = Memo::new(move |_| model::face_size(&st.key.get()));
     if !st.faces_loaded.get_value() {
         spawn_local(async move { st.load_faces().await });
     }
@@ -182,24 +202,27 @@ pub fn fields(st: Store, v: Memo<Value>) -> impl IntoView {
         }
     };
 
+    let fits = move |f: &Value| f.get("error").is_some_and(|e| !e.is_null()) || s(f, "size") == size.get();
     view! {
-        <label>
-            <span>{tr("Sekunden anzeigen")}</span>
-            <input
-                type="checkbox"
-                prop:checked=move || v.get()["action"]["seconds"].as_bool().unwrap_or(false)
-                on:change=move |e| {
-                    let on = event_target_checked(&e);
-                    edit_key(st, |k| k["action"]["seconds"] = json!(on));
-                }
-            />
-        </label>
-        <div class="wps faces">
+        <div class="wps faces" class:key=move || size.get() == "key">
             <div class="wp" class:cur=move || face.get().is_empty() on:click=move |_| use_face(st, "")>
-                <img loading="lazy" alt="" src="/api/faces/preview.png?id=" />
+                <img loading="lazy" alt="" src=move || format!("/api/faces/preview.png?id=&size={}", size.get()) />
                 <span>{tr("Standard-Uhr")}</span>
             </div>
-            {move || st.faces.get().into_iter().map(tile).collect_view()}
+            // only displays of the key's size (and broken ones, so they can be deleted)
+            {move || st.faces.get().into_iter().filter(fits).map(tile).collect_view()}
+            {move || {
+                // read the list first: that is what makes this follow it
+                let none = !st.faces.with(|l| l.iter().any(fits)) && st.faces_loaded.get_value();
+                none.then(|| {
+                    let t = if size.get() == "key" {
+                        tr("Noch keine Anzeige für normale Tasten installiert. Eine .deckface auf die Taste ziehen oder „Anzeige laden“.")
+                    } else {
+                        tr("Noch keine Anzeige für die breite Taste installiert. Eine .deckface auf die Taste ziehen oder „Anzeige laden“.")
+                    };
+                    view! { <p class="hint">{t}</p> }
+                })
+            }}
         </div>
         {move || st.face_ask.get().map(|(_, msg)| {
             view! {
@@ -215,6 +238,17 @@ pub fn fields(st: Store, v: Memo<Value>) -> impl IntoView {
             }
         })}
         {move || cur.get().map(|f| about(&f))}
+        <label>
+            <span>{tr("Sekunden anzeigen")}</span>
+            <input
+                type="checkbox"
+                prop:checked=move || v.get()["action"]["seconds"].as_bool().unwrap_or(false)
+                on:change=move |e| {
+                    let on = event_target_checked(&e);
+                    edit_key(st, |k| k["action"]["seconds"] = json!(on));
+                }
+            />
+        </label>
         {move || cur.get().map(|f| settings_form(st, v, &f))}
         {move || cur.get().filter(|f| f["sources"].as_array().is_some_and(|a| !a.is_empty())).map(|_| sources(st))}
         <div class="links" style="display:flex;gap:12px;flex-wrap:wrap">
@@ -228,7 +262,7 @@ pub fn fields(st: Store, v: Memo<Value>) -> impl IntoView {
                     view! {
                         <a
                             class="lnk"
-                            href=move || format!("/api/faces/export?page={}&key={WIDE}", api::enc(&st.page.get()))
+                            href=move || format!("/api/faces/export?page={}&key={}", api::enc(&st.page.get()), st.key.get())
                             download=format!("{id}.deckface")
                         >
                             {tr("Als .deckface speichern")}
@@ -239,8 +273,12 @@ pub fn fields(st: Store, v: Memo<Value>) -> impl IntoView {
                     }
                 })
             }}
-            <a class="lnk" href="/api/faces/skeleton.deckface" download="meine-anzeige.deckface">{tr("Gerüst herunterladen")}</a>
-            <a class="lnk" href="/api/clock-template.svg" download="uhr-vorlage.svg">{tr("Vorlage herunterladen")}</a>
+            <a class="lnk" href=move || format!("/api/faces/skeleton.deckface?size={}", size.get()) download="meine-anzeige.deckface">
+                {tr("Gerüst herunterladen")}
+            </a>
+            <a class="lnk" href=move || format!("/api/clock-template.svg?size={}", size.get()) download="uhr-vorlage.svg">
+                {tr("Vorlage herunterladen")}
+            </a>
         </div>
         <input
             type="file"
@@ -256,7 +294,11 @@ pub fn fields(st: Store, v: Memo<Value>) -> impl IntoView {
             }
         />
         <p class="hint" style="margin:0">
-            {tr("Eine .deckface bringt Design und Datenquellen mit, auch per Drag & Drop auf die breite Taste. Eigene Anzeigen bauen: „Gerüst herunterladen“, Aufbau und Platzhalter in WATCHFACES.md.")}
+            {move || if size.get() == "key" {
+                tr("Eine .deckface bringt Design und Datenquellen mit, auch per Drag & Drop auf die Taste. Für normale Tasten passen Anzeigen mit 196 × 196. Eigene Anzeigen bauen: „Gerüst herunterladen“, Aufbau und Platzhalter in WATCHFACES.md.")
+            } else {
+                tr("Eine .deckface bringt Design und Datenquellen mit, auch per Drag & Drop auf die breite Taste. Eigene Anzeigen bauen: „Gerüst herunterladen“, Aufbau und Platzhalter in WATCHFACES.md.")
+            }}
         </p>
     }
 }
@@ -429,7 +471,8 @@ fn sources(st: Store) -> impl IntoView {
     let status = RwSignal::new(Value::Null);
     let load = move || {
         spawn_local(async move {
-            let q = format!("/api/faces/status?page={}&key={WIDE}", api::enc(&st.page.get_untracked()));
+            let q =
+                format!("/api/faces/status?page={}&key={}", api::enc(&st.page.get_untracked()), st.key.get_untracked());
             if let Ok(r) = api::get(&q).await {
                 status.set(r);
             }
@@ -442,7 +485,8 @@ fn sources(st: Store) -> impl IntoView {
     }
     let refresh = move |_| {
         spawn_local(async move {
-            let _ = api::post("/api/faces/refresh", &json!({"page": st.page.get_untracked(), "key": WIDE})).await;
+            let body = json!({"page": st.page.get_untracked(), "key": st.key.get_untracked()});
+            let _ = api::post("/api/faces/refresh", &body).await;
             gloo_timers::future::TimeoutFuture::new(1500).await;
             load();
         })

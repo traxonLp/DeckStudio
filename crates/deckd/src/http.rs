@@ -294,7 +294,9 @@ fn get(app: &App, path: &str, q: &HashMap<String, String>) -> anyhow::Result<Out
                 None => json_out(404, json!({"error": "none"})),
             }
         }
-        "/api/clock.png" => match st.clock_preview(&q.get("page").cloned().unwrap_or_default()) {
+        "/api/clock.png" => match st
+            .face_key_png(q.get("page").map_or("", String::as_str), q.get("key").map_or("3_2", String::as_str))
+        {
             Some(png) => bytes_out("image/png", png),
             None => json_out(404, json!({"error": "none"})),
         },
@@ -304,8 +306,12 @@ fn get(app: &App, path: &str, q: &HashMap<String, String>) -> anyhow::Result<Out
             200,
             st.face_status(q.get("page").map_or("", String::as_str), q.get("key").map_or("3_2", String::as_str)),
         ),
-        "/api/faces/skeleton.deckface" => bytes_out("application/zip", crate::faces::skeleton()?),
-        "/api/faces/preview.png" => match st.face_preview(q.get("id").map_or("", String::as_str)) {
+        "/api/faces/skeleton.deckface" => {
+            bytes_out("application/zip", crate::faces::skeleton(q.get("size").map_or("wide", String::as_str))?)
+        }
+        "/api/faces/preview.png" => match st
+            .face_preview(q.get("id").map_or("", String::as_str), q.get("size").map_or("wide", String::as_str))
+        {
             Ok(png) => bytes_out("image/png", png),
             Err(e) => json_out(404, json!({"error": e.to_string()})),
         },
@@ -313,7 +319,10 @@ fn get(app: &App, path: &str, q: &HashMap<String, String>) -> anyhow::Result<Out
             let (page, key) = (q.get("page").map_or("", String::as_str), q.get("key").map_or("3_2", String::as_str));
             bytes_out("application/zip", st.export_face(page, key)?)
         }
-        "/api/clock-template.svg" => bytes_out("image/svg+xml", crate::clock::DEFAULT_TEMPLATE.as_bytes().to_vec()),
+        "/api/clock-template.svg" => bytes_out(
+            "image/svg+xml",
+            crate::clock::default_template(q.get("size").map_or("wide", String::as_str)).as_bytes().to_vec(),
+        ),
         "/api/market" => json_out(
             200,
             json!({"items": crate::market::catalog(q.get("force").is_some_and(|f| f == "1"))?, "installed": st.installed_market()}),
