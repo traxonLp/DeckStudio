@@ -837,27 +837,49 @@ fn ActionFields(v: Memo<Value>) -> impl IntoView {
                         Some((p, act)) => {
                             let state = if p["connected"].as_bool().unwrap_or(false) { tr("verbunden") } else { tr("startet …") };
                             let no_pi = if s(&act, "pi").is_empty() { tr(" · keine Einstellungen") } else { "" };
+                            let look = move || {
+                                let k = v.get();
+                                if k["keep_icon"].as_bool().unwrap_or(false) {
+                                    "own"
+                                } else if k["fixed_look"].as_bool().unwrap_or(false) {
+                                    "fixed"
+                                } else {
+                                    "plugin"
+                                }
+                            };
                             view! {
                                 <p class="hint" style="margin:0">
                                     {tr("Plugin ")} <b>{s(&p, "name").to_string()}</b> " " {s(&p, "version").to_string()} " · " {state} {no_pi}
                                 </p>
-                                <label title=tr("Bild und Text des Plugins ausblenden, die Taste zeigt ihr eigenes Bild (z. B. das Wallpaper).")>
-                                    <span>{tr("Eigenes Bild behalten")}</span>
-                                    <input
-                                        type="checkbox"
-                                        prop:checked=move || v.get()["keep_icon"].as_bool().unwrap_or(false)
+                                <label>
+                                    <span>{tr("Darstellung")}</span>
+                                    <select
+                                        prop:value=look
                                         on:change=move |e| {
-                                            let on = event_target_checked(&e);
+                                            let mode = event_target_value(&e);
                                             edit_key(st, |k| {
-                                                if on {
-                                                    k["keep_icon"] = json!(true);
-                                                } else {
-                                                    k.as_object_mut().map(|o| o.remove("keep_icon"));
+                                                if let Some(o) = k.as_object_mut() {
+                                                    o.remove("keep_icon");
+                                                    o.remove("fixed_look");
+                                                }
+                                                match mode.as_str() {
+                                                    "own" => k["keep_icon"] = json!(true),
+                                                    "fixed" => k["fixed_look"] = json!(true),
+                                                    _ => {}
                                                 }
                                             });
                                         }
-                                    />
+                                    >
+                                        <option value="plugin" selected=move || look() == "plugin">{tr("Vom Plugin (wechselt mit dem Status)")}</option>
+                                        <option value="fixed" selected=move || look() == "fixed">{tr("Fest, ohne Umschalten")}</option>
+                                        <option value="own" selected=move || look() == "own">{tr("Eigenes Bild behalten")}</option>
+                                    </select>
                                 </label>
+                                {move || match look() {
+                                    "own" => Some(hint(tr("Bild und Text des Plugins ausblenden, die Taste zeigt ihr eigenes Bild (z. B. das Wallpaper).")).into_any()),
+                                    "fixed" => Some(hint(tr("Die Taste wechselt ihr Bild nicht, wenn das Plugin umschaltet (z. B. Stummschalten bei Discord). Ohne eigenes Bild bleibt das Grundbild des Plugins.")).into_any()),
+                                    _ => None,
+                                }}
                             }
                                 .into_any()
                         }

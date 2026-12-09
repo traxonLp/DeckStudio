@@ -167,6 +167,12 @@ pub static EN: &[(&str, &str)] = &[
     ("startet …", "starting …"),
     (" · keine Einstellungen", " · no settings"),
     ("Eigenes Bild behalten", "Keep own image"),
+    ("Vom Plugin (wechselt mit dem Status)", "From the plugin (changes with its state)"),
+    ("Fest, ohne Umschalten", "Fixed, no toggling"),
+    (
+        "Die Taste wechselt ihr Bild nicht, wenn das Plugin umschaltet (z. B. Stummschalten bei Discord). Ohne eigenes Bild bleibt das Grundbild des Plugins.",
+        "The key keeps its image when the plugin toggles (e.g. mute in Discord). Without an image of its own, the plugin's base image stays.",
+    ),
     (
         "Bild und Text des Plugins ausblenden, die Taste zeigt ihr eigenes Bild (z. B. das Wallpaper).",
         "Hide the plugin's image and text; the key shows its own image (e.g. the wallpaper).",
