@@ -4,6 +4,8 @@
 <meta charset="UTF-8">
 <title>Deck Studio</title>
 <style>
+  /* the font of the UI ships with the app (SIL OFL 1.1, fonts/LICENSE-jetbrains-mono.txt), so the first screen does not fall back to Consolas */
+  @font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 400; font-display: block; src: url(fonts/jetbrains-mono-latin-400-normal.woff2) format("woff2"); }
   html, body { height: 100%; margin: 0; background: #050505; color: #e8e8e8; font: 11px/1.6 "JetBrains Mono", Consolas, monospace; letter-spacing: .14em; text-transform: uppercase; }
   body { display: flex; align-items: center; justify-content: center; }
   .box { width: 260px; max-width: 80vw; }

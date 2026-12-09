@@ -77,7 +77,7 @@ pub fn Panel() -> impl IntoView {
     view! {
         <aside id="panel">
             <div class="tabs" id="panelTabs" role="tablist">
-                {move || tab(Pane::Key, trf!("Taste {}", st.key.get()))}
+                {move || tab(Pane::Key, trf!("Taste {}", model::key_no(&st.key.get())))}
                 {tab(Pane::Page, tr("Seite").into())}
                 {tab(Pane::Prof, tr("Profil").into())}
             </div>
@@ -188,9 +188,9 @@ fn KeyPane() -> impl IntoView {
         if !t.is_empty() {
             t
         } else if k == WIDE {
-            trf!("{} · Fenster", k)
+            trf!("{} · Fenster", trf!("Taste {}", model::key_no(&k)))
         } else {
-            trf!("Taste {}", k)
+            trf!("Taste {}", model::key_no(&k))
         }
     };
     // own clock: a snapshot of the design, reloaded once deckd has the edited config (save_soon)
@@ -383,7 +383,7 @@ fn KeyPane() -> impl IntoView {
                         st.flash.update(|f| *f = (st.key.get_untracked(), f.1 + 1));
                     }
                 >
-                    {tr("▶ Testen")}
+                    <i class="fa-solid fa-play"></i> {tr("Testen")}
                 </button>
                 <ConfirmButton
                     label=tr("Taste leeren")
@@ -394,7 +394,7 @@ fn KeyPane() -> impl IntoView {
                         st.edit(|c| {
                             c["pages"][&pg]["keys"].as_object_mut().map(|o| o.remove(&k));
                         });
-                        st.toast(&trf!("Taste {} geleert", k), false, None);
+                        st.toast(&trf!("Taste {} geleert", model::key_no(&k)), false, None);
                     }
                 />
             </div>
@@ -959,8 +959,14 @@ fn PropertyInspector(v: Memo<Value>) -> impl IntoView {
         Some(format!("/plugins/{}/{}?{q}", api::enc(s(&p, "folder")), pi))
     });
     let on_load = |e: ev::Event| {
-        // thin scrollbars like the rest of the app
-        let css = "::-webkit-scrollbar{width:4px;height:4px}::-webkit-scrollbar-thumb{background:rgba(255,255,255,.38)}::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}";
+        // thin scrollbars and the colours of the app (style.css --panel, --field, --line) instead of the
+        // grey of the plugin's own stylesheet
+        let css = concat!(
+            "::-webkit-scrollbar{width:4px;height:4px}::-webkit-scrollbar-thumb{background:rgba(255,255,255,.38)}::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}",
+            "html,body{background:#0b0b0b}",
+            "input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]),select,textarea,button",
+            "{background-color:#0e0e0e;border:1px solid rgba(255,255,255,.16);border-radius:0;color:#e8e8e8}",
+        );
         let doc =
             e.target().and_then(|t| t.dyn_into::<web_sys::HtmlIFrameElement>().ok()).and_then(|f| f.content_document());
         if let Some(d) = doc

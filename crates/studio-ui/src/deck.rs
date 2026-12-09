@@ -440,7 +440,7 @@ pub fn Strip() -> impl IntoView {
                     }
                 }
             </For>
-            <button id="stripAdd" aria-label=tr("Seite hinzufügen") title=tr("Neue Seite") on:click=add_page>"+"</button>
+            <button id="stripAdd" aria-label=tr("Seite hinzufügen") title=tr("Neue Seite") on:click=add_page><i class="fa-solid fa-plus"></i></button>
         </div>
     }
 }

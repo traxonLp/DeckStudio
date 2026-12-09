@@ -924,13 +924,13 @@ fn ExportBar(icons_n: Signal<usize>) -> impl IntoView {
     }
 }
 
-/// ↺ next to a setting.
+/// Reset button next to a setting.
 fn reset(f: impl Fn() + 'static) -> impl IntoView {
     view! {
         <button class="reset" title=tr("Zurücksetzen") on:click=move |e| {
             e.prevent_default();
             f();
-        }>"↺"</button>
+        }><i class="fa-solid fa-rotate-left"></i></button>
     }
 }
 

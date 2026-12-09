@@ -357,7 +357,7 @@ impl Store {
                     }
                 });
                 if down {
-                    self.log(&trf!("Taste {}", k), false, false, None);
+                    self.log(&trf!("Taste {}", model::key_no(&k)), false, false, None);
                     self.flash.update(|f| *f = (k, f.1 + 1));
                 }
             }

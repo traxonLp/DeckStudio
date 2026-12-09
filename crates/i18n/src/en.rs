@@ -205,7 +205,7 @@ pub static EN: &[(&str, &str)] = &[
     ("Keine", "None"),
     ("Aktion suchen …", "Search actions …"),
     ("Keine Treffer", "No matches"),
-    ("▶ Testen", "▶ Test"),
+    ("Testen", "Test"),
     ("Taste leeren", "Clear key"),
     ("Wirklich leeren?", "Really clear?"),
     ("Taste {} geleert", "Key {} cleared"),

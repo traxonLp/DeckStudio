@@ -150,7 +150,7 @@ pub fn Updates() -> impl IntoView {
             return view! {
                 <div class="hd">
                     <div class="nm" style="flex:1">"UPDATES"</div>
-                    <button class="icon" on:click=move |_| close()><i class="fa-solid fa-xmark"></i></button>
+                    <button class="icon" aria-label=tr("Schließen") on:click=move |_| close()><i class="fa-solid fa-xmark"></i></button>
                 </div>
                 {spinner(tr("Prüfe Deck Studio, Plugins, Ulanzi Studio und D200-Firmware …"))}
             }
@@ -193,12 +193,12 @@ pub fn Updates() -> impl IntoView {
                 {fact(
                     "Deck Studio",
                     format!("v{ver}{}", if available { format!(" → {}", s(ar, "version")) } else if has_release { tr(" · aktuell").into() } else { String::new() }),
-                    if available { "warn" } else if has_release { "ok2" } else { "" },
+                    if available { "new" } else if has_release { "ok2" } else { "" },
                 )}
                 {fact(
                     tr("Plugin-Updates"),
                     if plugins.is_empty() { tr("alles aktuell").into() } else { trf!("{} verfügbar", plugins.len()) },
-                    if plugins.is_empty() { "ok2" } else { "warn" },
+                    if plugins.is_empty() { "ok2" } else { "new" },
                 )}
                 {fact(
                     "Ulanzi Studio",
@@ -207,14 +207,14 @@ pub fn Updates() -> impl IntoView {
                     } else {
                         format!("v{st_inst}{}", if st_avail.is_empty() { tr(" · aktuell").into() } else { format!(" → {st_avail}") })
                     },
-                    if !st_avail.is_empty() { "warn" } else if !st_inst.is_empty() { "ok2" } else { "" },
+                    if !st_avail.is_empty() { "new" } else if !st_inst.is_empty() { "ok2" } else { "" },
                 )}
                 {fact(tr("D200-Firmware (Gerät)"), [s(dev, "version"), tr("meldet keine Version")].into_iter().find(|x| !x.is_empty()).unwrap_or("").to_string(), "")}
                 {fact(tr("Firmware in Ulanzi Studio"), fw_bundled, "")}
                 {fact(
                     "Firmware online",
                     if online.is_null() { tr("nichts Neueres").into() } else { trf!("neu: {}", s(online, "version")) },
-                    if online.is_null() { "ok2" } else { "warn" },
+                    if online.is_null() { "ok2" } else { "new" },
                 )}
                 {fact(tr("Nächste Prüfung"), next, "")}
             </div>
@@ -447,7 +447,7 @@ pub fn Updates() -> impl IntoView {
                     <i class="fa-solid fa-arrows-rotate"></i>
                     "\u{a0}" {tr("Jetzt prüfen")}
                 </button>
-                <button class="icon" on:click=move |_| close()><i class="fa-solid fa-xmark"></i></button>
+                <button class="icon" aria-label=tr("Schließen") on:click=move |_| close()><i class="fa-solid fa-xmark"></i></button>
             </div>
             {(!err.is_empty()).then(|| view! {
                 <div class="sec" style="padding-top:12px"><div class="note warn">{tr("Nicht alles erreichbar: ")} {err}</div></div>
@@ -487,7 +487,7 @@ pub fn Updates() -> impl IntoView {
             <div class="sec">
                 <h4><span class="t">{tr("D200-Firmware")}</span></h4>
                 <div class="note">
-                    {needed.then(|| view! { <span class="warn">{tr("Für dein D200 gibt es neuere Firmware.")}</span> " " })}
+                    {needed.then(|| view! { <span class="new">{tr("Für dein D200 gibt es neuere Firmware.")}</span> " " })}
                     {tr("Die Firmware spielt Ulanzi Studio selbst auf. Es bringt sie mit ")}
                     {bund_txt}
                     {tr(", prüft beim Verbinden die Version des Geräts und aktualisiert sie bei Bedarf. Deck Studio gibt das D200 frei, solange Ulanzi Studio läuft, und übernimmt es danach wieder. Ziehe das Gerät während des Updates nicht ab.")}

@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use wasm_bindgen::JsCast;
 
 use crate::api;
-use crate::model::{WIDE, s};
+use crate::model::{self, WIDE, s};
 use crate::store::{InfoWhat, Over, Store, use_store};
 
 /// Dark backdrop with a box; a click on the backdrop closes it.
@@ -218,7 +218,7 @@ pub fn Market() -> impl IntoView {
                 <button class="icon" title=tr("Katalog neu laden") on:click=move |_| { st.market.set(Value::Null); spawn_local(load_market(st, true)); }>
                     <i class="fa-solid fa-arrows-rotate"></i>
                 </button>
-                <button class="icon" on:click=move |_| st.over.set(Over::None)>
+                <button class="icon" aria-label=tr("Schließen") on:click=move |_| st.over.set(Over::None)>
                     <i class="fa-solid fa-xmark"></i>
                 </button>
             </div>
@@ -274,10 +274,10 @@ pub fn Packs() -> impl IntoView {
     view! {
         <Modal class="" on_close=move || st.over.set(Over::None)>
             <div class="bar">
-                <b class="ttl">{move || trf!("Icon für Taste {}", st.key.get())}</b>
+                <b class="ttl">{move || trf!("Icon für Taste {}", model::key_no(&st.key.get()))}</b>
                 <span class="barcode" style="margin-right:6px"></span>
                 <input placeholder=tr("Dateiname filtern …") prop:value=move || q.get() on:input=move |e| q.set(event_target_value(&e)) />
-                <button class="icon" on:click=move |_| st.over.set(Over::None)>
+                <button class="icon" aria-label=tr("Schließen") on:click=move |_| st.over.set(Over::None)>
                     <i class="fa-solid fa-xmark"></i>
                 </button>
             </div>
@@ -462,7 +462,7 @@ pub fn Info(what: InfoWhat) -> impl IntoView {
                     <div class="nm">{name}</div>
                     <div class="au">{sub}</div>
                 </div>
-                <button class="icon" on:click=move |_| close()>
+                <button class="icon" aria-label=tr("Schließen") on:click=move |_| close()>
                     <i class="fa-solid fa-xmark"></i>
                 </button>
             </div>

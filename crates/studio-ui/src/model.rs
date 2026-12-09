@@ -21,6 +21,11 @@ pub fn keys() -> Vec<String> {
     out
 }
 
+/// The number shown for key `k` ("c_r"): its place in `keys()`, 01–14, as in the generator.
+pub fn key_no(k: &str) -> String {
+    keys().iter().position(|x| x == k).map_or_else(|| k.to_string(), |i| format!("{:02}", i + 1))
+}
+
 pub fn uuid() -> String {
     web_sys::window().and_then(|w| w.crypto().ok()).map(|c| c.random_uuid()).unwrap_or_default()
 }

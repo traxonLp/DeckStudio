@@ -277,7 +277,7 @@ fn LogFly() -> impl IntoView {
                 <b>{tr("Protokoll")}</b>
                 <span class="barcode"></span>
                 <span class="grow"></span>
-                <button class="icon ghost" aria-label=tr("Schließen") on:click=move |_| st.over.set(Over::None)>
+                <button class="icon" aria-label=tr("Schließen") on:click=move |_| st.over.set(Over::None)>
                     <i class="fa-solid fa-xmark"></i>
                 </button>
             </div>
@@ -547,7 +547,7 @@ fn AboutFly() -> impl IntoView {
                 <b>"Deck Studio"</b>
                 <span class="barcode"></span>
                 <span class="grow"></span>
-                <button class="icon ghost" aria-label=tr("Schließen") on:click=move |_| st.over.set(Over::None)>
+                <button class="icon" aria-label=tr("Schließen") on:click=move |_| st.over.set(Over::None)>
                     <i class="fa-solid fa-xmark"></i>
                 </button>
                 <span class="ver">{move || trf!("Version {} · lokal", about.with(|a| or_dash(s(a, "version"))))}</span>

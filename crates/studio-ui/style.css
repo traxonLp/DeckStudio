@@ -86,7 +86,6 @@ button.primary { background:#fff; color:#000; border-color:#fff; font-weight:700
 button.primary:hover { background:#d6d6d6; color:#000; }
 button.danger:hover { border-color:var(--line3); background:repeating-linear-gradient(-55deg, rgba(255,255,255,.08) 0 5px, transparent 5px 10px); }
 button.icon { --c:6px; padding:5px 8px; min-height:28px; }
-button.ghost { --edge:transparent; }
 /* two-step delete: first click arms (hazard stripes, pulsing edge), second click within 3 s deletes */
 button.arm { --edge:#fff; color:#fff !important; background:repeating-linear-gradient(-55deg, rgba(255,255,255,.18) 0 5px, transparent 5px 10px) !important;
              animation:armPulse .9s ease-in-out infinite, rise .2s var(--ease); }
@@ -417,7 +416,7 @@ button.reset:hover { color:#fff; border-color:var(--line); transform:rotate(-180
 @keyframes apScan { from { transform:scaleX(0); } }
 #aFields { display:flex; flex-direction:column; gap:10px; }
 #aFields:empty { display:none; }
-#pi { width:100%; height:360px; border:1px solid var(--line); background:#1b1b1b; }
+#pi { width:100%; height:360px; border:1px solid var(--line); background:var(--panel); }
 .list { display:flex; flex-direction:column; gap:3px; }
 .item { display:flex; align-items:center; gap:8px; padding:7px 9px; border:1px solid transparent; cursor:pointer; text-transform:uppercase; letter-spacing:.1em; font-size:10px; transition:border-color .15s, background-color .15s, box-shadow .25s var(--ease); }
 .item:hover { border-color:var(--line); }
@@ -520,8 +519,9 @@ body.blurred #titlebar .tb-mid { opacity:.55; }
 .info .hd .au { color:var(--dim); margin-top:6px; font-size:8.5px; letter-spacing:.14em; text-transform:uppercase; }
 .info .banner { display:flex; gap:8px; overflow-x:auto; scroll-snap-type:x mandatory; padding:12px 16px 0; }
 .info .banner img { height:200px; scroll-snap-align:start; border:1px solid var(--line); cursor:zoom-in; }
-.info .facts { display:grid; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); gap:1px; background:var(--line); margin:12px 16px; border:1px solid var(--line); }
-.info .facts div { background:var(--panel); padding:7px 9px; animation:rise .35s var(--ease) both; }
+/* flex, not grid: the cells of the last row grow, so no empty cell shows the line colour */
+.info .facts { display:flex; flex-wrap:wrap; gap:1px; background:var(--line); margin:12px 16px; border:1px solid var(--line); }
+.info .facts div { flex:1 1 150px; background:var(--panel); padding:7px 9px; animation:rise .35s var(--ease) both; }
 .info .facts div:nth-child(2) { animation-delay:.04s } .info .facts div:nth-child(3) { animation-delay:.08s } .info .facts div:nth-child(4) { animation-delay:.12s }
 .info .facts div:nth-child(5) { animation-delay:.16s } .info .facts div:nth-child(n+6) { animation-delay:.2s }
 .info .facts span { display:block; color:var(--dim); font-size:8.5px; letter-spacing:.14em; text-transform:uppercase; }
@@ -549,7 +549,8 @@ body.blurred #titlebar .tb-mid { opacity:.55; }
 .upd .notes { max-height:180px; overflow-y:auto; border-left:1px solid var(--line2); padding:4px 10px; margin:10px 0; }
 .upd .bar2 { height:6px; margin-top:10px; background:repeating-linear-gradient(90deg, var(--line2) 0 1px, transparent 1px 4px); }
 .upd .bar2 i { display:block; height:100%; width:0; background:repeating-linear-gradient(90deg, #fff 0 2px, transparent 2px 4px); transition:width .4s var(--ease); }
-.upd .ok2 { color:var(--fg); } .upd .warn { color:#000; background:#fff; padding:0 5px; font-weight:700; }
+/* .new: something to update (inverted badge); .warn: an error, in the warning colour like the rest of the app */
+.upd .ok2 { color:var(--fg); } .upd .new { color:#000; background:#fff; padding:0 5px; font-weight:700; } .upd .warn { color:var(--warn); }
 .upd label > span { width:auto; }
 .spin { animation:spin 1s linear infinite; }
 .icongrid { grid-template-columns:repeat(auto-fill, minmax(64px, 1fr)) !important; }
