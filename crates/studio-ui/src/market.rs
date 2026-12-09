@@ -10,6 +10,7 @@ use wasm_bindgen::JsCast;
 
 use crate::api;
 use crate::model::{self, WIDE, s};
+use crate::panel::ConfirmButton;
 use crate::select::{Select, opts};
 use crate::store::{InfoWhat, Over, Store, use_store};
 
@@ -96,6 +97,22 @@ async fn install(st: Store, id: Value, name: String) -> bool {
         "profile" => st.reload().await,
         _ => {}
     }
+    true
+}
+
+/// Uninstall a plugin Deck Studio installed; true when it worked.
+async fn uninstall(st: Store, uuid: String) -> bool {
+    let r =
+        api::post("/api/plugins/uninstall", &json!({ "uuid": uuid })).await.unwrap_or_else(|e| json!({ "error": e }));
+    if let Some(e) = r["error"].as_str() {
+        st.toast(&trf!("Deinstallieren: {}", e), true, None);
+        return false;
+    }
+    st.log(&trf!("Plugin deinstalliert: {}", s(&r, "name")), false, true, None);
+    if !st.market.with_untracked(Value::is_null) {
+        load_market(st, false).await;
+    }
+    st.load_plugins().await;
     true
 }
 
@@ -456,6 +473,10 @@ pub fn Info(what: InfoWhat) -> impl IntoView {
         let mk_id = mk["id"].clone();
         let mk_name = s(&mk, "name").to_string();
         let mk_kind = s(&mk, "kind").to_string();
+        // only plugins Deck Studio installed: Ulanzi Studio's own copies are removed there
+        let can_remove = has_inst && !inst["builtin"].as_bool().unwrap_or(false);
+        let inst_uuid = s(&inst, "uuid").to_string();
+        let removing = RwSignal::new(false);
         view! {
             <div class="hd">
                 {(!icon.is_empty()).then(|| view! { <img src=icon referrerpolicy="no-referrer" /> })}
@@ -534,6 +555,27 @@ pub fn Info(what: InfoWhat) -> impl IntoView {
                     .map(|(i, (u, host))| view! { {(i > 0).then_some(" · ")}<a href=u target="_blank" rel="noopener">{host}</a> })
                     .collect_view()}
                 <span class="grow"></span>
+                {can_remove.then(|| view! {
+                    <ConfirmButton
+                        label=tr("Deinstallieren")
+                        confirm=tr("Wirklich deinstallieren?")
+                        icon="trash-can"
+                        disabled=Signal::derive(move || removing.get() || state.get() == "loading")
+                        on=move || {
+                            removing.set(true);
+                            let u = inst_uuid.clone();
+                            spawn_local(async move {
+                                let ok = uninstall(st, u).await;
+                                removing.set(false);
+                                if ok && !has_mk {
+                                    close();
+                                } else if ok {
+                                    bump.update(|b| *b += 1);
+                                }
+                            });
+                        }
+                    />
+                })}
                 {has_mk.then(|| view! {
                     <button
                         class="primary"

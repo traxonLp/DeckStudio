@@ -482,6 +482,7 @@ fn post(app: &App, path: &str, q: &HashMap<String, String>, body: &[u8]) -> anyh
             let id = b["id"].as_i64().or_else(|| b["id"].as_str()?.parse().ok()).unwrap_or(0);
             json_out(200, st.market_install(id)?)
         }
+        "/api/plugins/uninstall" => json_out(200, st.plugin_uninstall(&s(&body_json(body)?, "uuid"))?),
         "/api/updates/check" => {
             let u = updates()?;
             u.check();

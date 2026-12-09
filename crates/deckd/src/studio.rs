@@ -1276,6 +1276,17 @@ impl Studio {
         }
     }
 
+    pub fn plugin_uninstall(&self, uuid: &str) -> anyhow::Result<Value> {
+        let ph = self.plugins().ok_or_else(|| anyhow::anyhow!(i18n::tr("Plugin-Host läuft nicht")))?;
+        let name = ph.uninstall(uuid)?;
+        // an update waiting for it would install it again
+        if let Some(u) = self.updates.get() {
+            u.forget_plugin(uuid);
+        }
+        self.log(&i18n::trf!("Plugin deinstalliert: {}", name));
+        Ok(json!({"ok": true, "name": name}))
+    }
+
     pub fn iconpacks(&self) -> Value {
         let mut dirs: Vec<_> =
             std::fs::read_dir(&self.paths.iconpacks).into_iter().flatten().flatten().map(|e| e.file_name()).collect();

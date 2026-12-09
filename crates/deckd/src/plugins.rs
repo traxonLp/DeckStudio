@@ -463,6 +463,49 @@ impl PluginHost {
         Ok((name, version))
     }
 
+    /// Uninstall a plugin Deck Studio installed: stop it and delete its folder. A copy in Ulanzi Studio's
+    /// folder (if any) takes its place again. Returns the plugin's name.
+    pub fn uninstall(&self, uuid: &str) -> anyhow::Result<String> {
+        let (dir, name) = {
+            let inner = self.inner.lock();
+            let p = inner.plugins.get(uuid).ok_or_else(|| anyhow!(i18n::tr("Plugin ist nicht installiert")))?;
+            if !p.dir.starts_with(&self.install_root) {
+                bail!(i18n::tr("Dieses Plugin gehört zu Ulanzi Studio und wird dort deinstalliert"));
+            }
+            (p.dir.clone(), p.name())
+        };
+        let was_running = self.stop(uuid);
+        // move it aside first: a failed delete must never leave a half plugin behind
+        let mut old = dir.clone().into_os_string();
+        old.push(".old");
+        let old = PathBuf::from(old);
+        let _ = std::fs::remove_dir_all(&old);
+        if let Err(e) = std::fs::rename(&dir, &old) {
+            if was_running {
+                self.launch(uuid);
+            }
+            bail!(i18n::trf!("Plugin-Ordner ist noch in Benutzung: {}", e));
+        }
+        let _ = std::fs::remove_dir_all(&old);
+        {
+            let mut inner = self.inner.lock();
+            if let Some(p) = inner.plugins.shift_remove(uuid) {
+                for a in p.actions.keys() {
+                    if inner.by_action.get(a).is_some_and(|u| u == uuid) {
+                        inner.by_action.remove(a);
+                    }
+                }
+            }
+            inner.tries.remove(uuid);
+        }
+        self.img_cache.lock().clear();
+        self.scan();
+        if self.inner.lock().plugins.contains_key(uuid) {
+            self.launch(uuid);
+        }
+        Ok(name)
+    }
+
     // ---------- sending ----------
     fn send(&self, conn: Option<u64>, msg: &Value) {
         if let Some(tx) = conn.and_then(|c| self.conns.lock().get(&c).cloned()) {

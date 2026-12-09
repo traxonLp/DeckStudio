@@ -248,6 +248,16 @@ impl Updater {
         v
     }
 
+    /// Drop a pending plugin update (the plugin was uninstalled).
+    pub fn forget_plugin(&self, uuid: &str) {
+        if let Some(a) = self.status.lock()["plugins"].as_array_mut() {
+            a.retain(|x| x["uuid"] != uuid);
+        }
+        if let Some(s) = self.st.upgrade() {
+            s.emit("updates", json!({"count": self.count()}));
+        }
+    }
+
     pub fn update_plugins(&self, uuids: Option<Vec<String>>, auto: bool) -> Value {
         let (mut done, mut failed) = (Vec::new(), Vec::new());
         let list = self.status.lock()["plugins"].as_array().cloned().unwrap_or_default();
