@@ -4,6 +4,7 @@
 
 mod api;
 mod deck;
+mod faces;
 mod frame;
 mod generator;
 mod market;

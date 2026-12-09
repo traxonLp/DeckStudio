@@ -299,7 +299,12 @@ fn get(app: &App, path: &str, q: &HashMap<String, String>) -> anyhow::Result<Out
             None => json_out(404, json!({"error": "none"})),
         },
         "/api/datasources" => json_out(200, st.data.status()),
-        "/api/faces" => json_out(200, json!(st.faces.list())),
+        "/api/faces" => json_out(200, st.faces_list()),
+        "/api/faces/status" => json_out(
+            200,
+            st.face_status(q.get("page").map_or("", String::as_str), q.get("key").map_or("3_2", String::as_str)),
+        ),
+        "/api/faces/skeleton.deckface" => bytes_out("application/zip", crate::faces::skeleton()?),
         "/api/faces/preview.png" => match st.face_preview(q.get("id").map_or("", String::as_str)) {
             Ok(png) => bytes_out("image/png", png),
             Err(e) => json_out(404, json!({"error": e.to_string()})),
@@ -400,6 +405,25 @@ fn post(app: &App, path: &str, q: &HashMap<String, String>, body: &[u8]) -> anyh
             crate::faces::Import::Done(id) => json_out(200, json!({"id": id})),
             crate::faces::Import::Exists(info) => json_out(409, info),
         },
+        "/api/faces/delete" => {
+            st.faces.delete(&s(&body_json(body)?, "id"))?;
+            json_out(200, json!({"ok": true}))
+        }
+        "/api/faces/refresh" => {
+            let b = body_json(body)?;
+            st.face_refresh(&s(&b, "page"), b["key"].as_str().unwrap_or("3_2"))?;
+            json_out(200, json!({"ok": true}))
+        }
+        "/api/faces/open" => {
+            let dir = st.faces.dir(&s(&body_json(body)?, "id")).ok_or_else(|| anyhow::anyhow!("not installed"))?;
+            crate::win::shell_open(&dir.to_string_lossy(), None)?;
+            json_out(200, json!({"ok": true}))
+        }
+        "/api/pick-file" => {
+            // a path for a `file` setting: only the user picks it, in the system dialog
+            let path = rfd::FileDialog::new().set_title(i18n::tr("Datei wählen")).pick_file();
+            json_out(200, json!({"path": path.map(|p| p.to_string_lossy().into_owned())}))
+        }
         "/api/icon" => json_out(200, json!({"icon": st.save_icon(body, qs("wide") == Some("1"))?})),
         "/api/goto" => {
             let b = body_json(body)?;

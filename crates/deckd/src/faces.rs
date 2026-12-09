@@ -361,6 +361,27 @@ impl Faces {
         Ok(buf.into_inner())
     }
 
+    /// Remove an installed display. Keys that show it fall back to the built-in clock.
+    pub fn delete(&self, id: &str) -> anyhow::Result<()> {
+        if !valid_id(id) {
+            anyhow::bail!("ungültige Anzeige-ID „{id}“");
+        }
+        let dir = self.root.join(id);
+        if dir.is_dir() {
+            // rename first: a folder that is open in Explorer can not be removed, but it must not stay a display
+            let old = self.root.join(format!(".old-{}", uuid::Uuid::new_v4().simple()));
+            std::fs::rename(&dir, &old)?;
+            let _ = std::fs::remove_dir_all(&old);
+        }
+        self.cache.lock().remove(id);
+        Ok(())
+    }
+
+    /// The folder of an installed display (for authors: "Ordner öffnen").
+    pub fn dir(&self, id: &str) -> Option<PathBuf> {
+        Some(self.root.join(id)).filter(|d| valid_id(id) && d.is_dir())
+    }
+
     /// Move an SVG design that was stored in a key action (before displays were files) into a display.
     /// Sources and settings that were stored there go into face.json; the values stay in the key.
     pub fn install_inline(&self, svg: &str, sources: &Value, values: &Map<String, Value>) -> anyhow::Result<String> {
@@ -392,6 +413,34 @@ impl Faces {
         std::fs::write(dir.join("face.svg"), svg)?;
         Ok(id)
     }
+}
+
+/// An empty `.deckface` to start a display from: the fields of face.json, an SVG with only a comment. On
+/// purpose no design.
+pub fn skeleton() -> anyhow::Result<Vec<u8>> {
+    let meta = json!({
+        "format": FORMAT,
+        "id": "meine-anzeige",
+        "name": "Meine Anzeige",
+        "author": "",
+        "version": "1.0.0",
+        "size": "wide",
+        "settings": [],
+        "sources": [],
+    });
+    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"432\" height=\"196\" viewBox=\"0 0 432 196\">
+                 <!-- Design for the wide key, 432 x 196. Placeholders, settings and sources: WATCHFACES.md -->
+</svg>
+";
+    let mut buf = Cursor::new(Vec::new());
+    let mut z = zip::ZipWriter::new(&mut buf);
+    let o = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    z.start_file("face.json", o)?;
+    z.write_all(&serde_json::to_vec_pretty(&meta)?)?;
+    z.start_file("face.svg", o)?;
+    z.write_all(svg.as_bytes())?;
+    z.finish()?;
+    Ok(buf.into_inner())
 }
 
 fn looks_like_svg(data: &[u8]) -> bool {
@@ -610,6 +659,21 @@ mod tests {
         assert!(f.problems.is_empty(), "{:?}", f.problems);
         assert_eq!(f.sources.len(), 1);
         assert_eq!(faces.install_inline(SVG, &sources, &vals).unwrap(), id2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn skeleton_imports_and_delete() {
+        let root = tmp("skeleton");
+        let faces = Faces::new(root.clone());
+        let Import::Done(id) = faces.import(&skeleton().unwrap(), "", false).unwrap() else { panic!() };
+        assert_eq!(id, "meine-anzeige");
+        assert!(faces.get(&id).unwrap().sources.is_empty());
+        assert!(faces.dir(&id).is_some());
+        faces.delete(&id).unwrap();
+        assert!(faces.get(&id).is_err() && faces.dir(&id).is_none());
+        assert!(faces.list().is_empty());
+        assert!(faces.delete("../x").is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -6,8 +6,8 @@ dem Netz oder aus einer lokalen Datei). Design und Quellen stecken zusammen in e
 die man importiert und weitergibt. Deck Studio liefert dafür nur das Framework, keine fertigen Anzeigen für bestimmte
 Dienste.
 
-Diese Datei beschreibt, was es gibt. Was geplant ist (Galerie und Formular für Einstellungen in der Oberfläche,
-normale Tasten), steht hier erst, wenn es gebaut ist.
+Diese Datei beschreibt, was es gibt. Was geplant ist (Rechnen und Schwellwerte in Platzhaltern, Anzeigen auf normalen
+Tasten), steht hier erst, wenn es gebaut ist.
 
 - [Überblick](#überblick)
 - [Wo eine Anzeige konfiguriert wird](#wo-eine-anzeige-konfiguriert-wird)
@@ -57,13 +57,25 @@ Die breite Taste 3_2 zeigt eine Anzeige, wenn ihre Aktion eine nennt:
 |---|---|---|
 | `mode: 3` | „Eigene Uhr“ im kleinen Fenster | Taste 3_2 → Aktion „Kleines Fenster“ → Anzeige „Eigene Uhr“ |
 | `seconds` | Sekunden zeigen, jede Sekunde neu zeichnen | „Sekunden anzeigen“ |
-| `face` | ID einer [installierten Anzeige](#anzeige-datei-deckface); fehlt sie, zeigt die Taste die eingebaute Uhr | „Anzeige laden (.deckface, SVG) …“, „Standard-Uhr“ |
-| `settings` | Werte der Einstellungen, `ID → Wert`. Was fehlt, kommt aus `default` in `face.json`. | noch nicht |
+| `face` | ID einer [installierten Anzeige](#anzeige-datei-deckface); fehlt sie, zeigt die Taste die eingebaute Uhr | Klick auf eine Anzeige in der Auswahl, „Standard-Uhr“ |
+| `settings` | Werte der Einstellungen, `ID → Wert`. Was fehlt, kommt aus `default` in `face.json`. | Abschnitt „Einstellungen“ |
 
-Die Werte gehören zur Taste, nicht zur Datei: Dieselbe Anzeige kann auf zwei Seiten verschiedene Werte zeigen.
-`settings` lässt sich bis auf Weiteres nur direkt in der Konfiguration setzen: Deck Studio beenden, in
-`%LOCALAPPDATA%\DeckStudio\config.json` unter `pages → <Seiten-ID> → keys → "3_2" → action` eintragen, Deck Studio
-starten. Die Seiten-ID steht in derselben Datei unter `profiles → <Profil> → pages`.
+Die Werte gehören zur Taste, nicht zur Datei: Dieselbe Anzeige kann auf zwei Seiten verschiedene Werte zeigen. Wer
+eine andere Anzeige wählt, verwirft die Werte der bisherigen.
+
+**In der Oberfläche** (Taste 3_2, Anzeige „Eigene Uhr“):
+
+- **Auswahl**: alle installierten Anzeigen mit Vorschau (`preview.png`, sonst das Design mit den Vorgaben und ohne
+  Daten), Name, Version und abgefragten Hosts im Tooltip. Das × löscht eine Anzeige nach einem zweiten Klick; Tasten,
+  die sie zeigen, fallen auf die eingebaute Uhr zurück.
+- **Einstellungen**: ein Feld je Eintrag in `settings`, beschriftet mit `label`. Ein leeres Feld bedeutet die Vorgabe
+  (steht grau im Feld). Bei `file` öffnet der Ordner-Knopf den Dateidialog von Windows.
+- **Datenquellen**: je Quelle eine Zeile, z. B. „poe · poe.ninja … vor 3 min“ oder die Fehlermeldung, alle 5 Sekunden
+  aktualisiert. „Jetzt abrufen“ holt sofort neu, unabhängig von `every`.
+- **Links**: „Anzeige laden (.deckface, SVG) …“, „Als .deckface speichern“, „Ordner öffnen“ (der Ordner der Anzeige,
+  zum Bearbeiten), „Gerüst herunterladen“ (eine leere `.deckface` zum Anfangen), „Vorlage herunterladen“ (das SVG der
+  eingebauten Uhr).
+- **Drag & Drop**: Eine `.deckface` auf die breite Taste ziehen installiert sie und zeigt sie dort an.
 
 Ältere Versionen hatten das Design (`svg`) und die Quellen (`sources`) direkt in der Aktion. Deck Studio macht daraus
 beim Start eine Anzeige `custom-…` und trägt sie als `face` ein.
@@ -116,8 +128,8 @@ Unbekannte Felder werden ignoriert.
 | Feld | Bedeutung |
 |---|---|
 | `id` | Name im Platzhalter `{setting.id}`; Buchstaben, Ziffern, `_`, `-` |
-| `label` | Beschriftung für das spätere Formular |
-| `type` | `text` (Vorgabe), `number`, `select` (braucht `options`, eine Liste), `color`, `file` |
+| `label` | Beschriftung im Formular, sonst die `id` |
+| `type` | `text` (Vorgabe), `number` (optional `min`, `max`, `step`), `select` (braucht `options`: Texte oder `{ "value": …, "label": "…" }`), `color` (`#rrggbb`), `file` |
 | `default` | Wert, solange die Taste keinen eigenen hat. Bei `file` wird er nie benutzt. |
 
 Ein Pfad für eine `file-*`-Quelle muss aus einer Einstellung vom Typ `file` kommen, damit ihn immer die Person selbst
@@ -125,7 +137,7 @@ wählt.
 
 ### Import und Export
 
-- **Import**: „Anzeige laden (.deckface, SVG) …“ bei der breiten Taste. Deck Studio prüft die Datei, entpackt sie
+- **Import**: „Anzeige laden (.deckface, SVG) …“ bei der breiten Taste oder die Datei auf die Taste ziehen. Deck Studio prüft die Datei, entpackt sie
   nach `faces\<id>\` im Datenordner und zeichnet das Design einmal zur Probe. Was dabei scheitert, wird nicht
   installiert, eine vorhandene Anzeige bleibt dann unverändert.
 - **Gleiche `id`**: Die Oberfläche fragt, ob die installierte Anzeige ersetzt werden soll, und nennt beide Versionen.
@@ -134,8 +146,8 @@ wählt.
   SVG ein zweites Mal ergibt dieselbe Anzeige.
 - **Export**: „Als .deckface speichern“ packt die Anzeige der Taste. Die Werte der Taste werden darin zu den neuen
   `default`-Werten, außer bei `file`-Einstellungen (das sind Pfade auf diesem Rechner).
-- **Entwerfen**: Ändert sich `face.svg` oder `face.json` in `faces\<id>\`, zeichnet Deck Studio die Taste beim
-  nächsten Takt mit der neuen Fassung, ohne erneuten Import.
+- **Entwerfen**: „Gerüst herunterladen“, importieren, „Ordner öffnen“. Ändert sich `face.svg` oder `face.json` in
+  `faces\<id>\`, zeichnet Deck Studio die Taste beim nächsten Takt mit der neuen Fassung, ohne erneuten Import.
 
 Grenzen beim Import: höchstens 500 Dateien und 5 MB entpackt, `face.svg` höchstens 256 KB, keine Pfade mit `..`
 oder Laufwerksbuchstaben.
@@ -330,7 +342,9 @@ Deck Studio dort einmal geöffnet war):
 [{ "target": "https://…", "ok": true, "age": 3, "error": null, "busy": false, "every": 300 }]
 ```
 
-**Installierte Anzeigen**: `GET /api/faces` listet sie mit Name, Version, abgefragten Hosts und Problemen.
+**Installierte Anzeigen**: `GET /api/faces` listet sie mit Name, Version, abgefragten Hosts, Problemen und `used`
+(Zahl der Tasten). Den Zustand der Quellen einer Taste zeigt die Oberfläche unter „Datenquellen“
+(`GET /api/faces/status?page=…&key=3_2`).
 
 **Protokoll** (`logs\deckd.log` im Datenordner): ungültige Quellen und Einstellungen („Anzeige <id>: …“, einmal pro
 Änderung der Dateien),
@@ -395,4 +409,5 @@ Ergebnis: „Covens · 21:43“, darunter groß `208` (Chaos je Divine) und `1.1
 | `crates/deckd/src/clock.rs` | Platzhalter einsetzen, eingebautes Design, Rendern |
 | `crates/deckd/src/images.rs` | `render_svg_sandboxed`: resvg, Bilder nur aus dem Ordner der Anzeige |
 | `crates/deckd/src/studio.rs` | `clock_loop` (wann gezeichnet wird), `own_clock_png` (Anzeige, Quellen und Einstellungen zusammenführen), `migrate_inline_designs` |
-| `crates/deckd/src/http.rs` | `GET /api/clock.png` (Vorschau), `/api/clock-template.svg`, `/api/datasources`, `GET /api/faces`, `/api/faces/preview.png?id=`, `/api/faces/export?page=&key=`, `POST /api/faces/import?name=&replace=1` |
+| `crates/deckd/src/http.rs` | `GET /api/clock.png` (Vorschau), `/api/clock-template.svg`, `/api/datasources`, `GET /api/faces`, `/api/faces/preview.png?id=`, `/api/faces/status?page=&key=`, `/api/faces/export?page=&key=`, `/api/faces/skeleton.deckface`; `POST /api/faces/import?name=&replace=1`, `/api/faces/delete`, `/api/faces/refresh`, `/api/faces/open`, `/api/pick-file` |
+| `crates/studio-ui/src/faces.rs` | Oberfläche: Auswahl, Einstellungsformular, Quellenstatus, Import mit Rückfrage, Drag & Drop (`deck.rs`) |

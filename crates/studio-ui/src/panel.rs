@@ -119,7 +119,7 @@ fn key_val(st: Store) -> Memo<Value> {
 }
 
 /// Edit the selected key (created if missing).
-fn edit_key(st: Store, f: impl FnOnce(&mut Value)) {
+pub fn edit_key(st: Store, f: impl FnOnce(&mut Value)) {
     let (pg, k) = (st.page.get_untracked(), st.key.get_untracked());
     st.edit(|c| {
         let v = &mut c["pages"][&pg]["keys"][&k];
@@ -636,6 +636,10 @@ fn ActionPicker(v: Memo<Value>, on_pick: Callback<String>) -> impl IntoView {
 fn ActionFields(v: Memo<Value>) -> impl IntoView {
     let st = use_store();
     let set = move |f: &'static str, val: Value| edit_key(st, |k| k["action"][f] = val);
+    let own_display = Memo::new(move |_| {
+        let a = &v.get()["action"];
+        model::ui_type(a) == "smallwindow" && a["mode"].as_i64() == Some(3)
+    });
     let text_field = move |label: &'static str, f: &'static str, ph: &'static str| {
         view! {
             <label>
@@ -832,7 +836,6 @@ fn ActionFields(v: Memo<Value>) -> impl IntoView {
                             </select>
                         </label>
                         {(cur == 2).then(|| hint(tr("Bei „Hintergrundbild“ wird das Bild der Taste gezeigt (breit, 2 Felder).")))}
-                        {(cur == 3).then(|| own_clock_fields(st, &a))}
                     }
                         .into_any()
                 }
@@ -876,6 +879,9 @@ fn ActionFields(v: Memo<Value>) -> impl IntoView {
                 _ => ().into_any(),
             }
         }}
+        // own display: outside the block above, which is built anew on every change of the key; this one
+        // only when "own clock" is switched on or off, so its fields keep focus while typing
+        {move || own_display.get().then(|| crate::faces::fields(st, v))}
     }
 }
 
@@ -1104,124 +1110,5 @@ fn ProfilePane() -> impl IntoView {
             </div>
             <p class="hint" style="margin:0">{tr("Profile wechselst du oben über die Auswahl.")}</p>
         </div>
-    }
-}
-
-/// Extras for the own display on the wide key: seconds, the display (a .deckface or an SVG), export.
-fn own_clock_fields(st: Store, a: &Value) -> impl IntoView + use<> {
-    let seconds = a["seconds"].as_bool().unwrap_or(false);
-    let face = s(a, "face").to_string();
-    let own = !face.is_empty();
-    let file_input: NodeRef<leptos::html::Input> = NodeRef::new();
-    // the display's name instead of its id
-    let name = RwSignal::new(face.clone());
-    if own {
-        let id = face.clone();
-        spawn_local(async move {
-            let list = api::get("/api/faces").await.unwrap_or_default();
-            if let Some(f) = list.as_array().into_iter().flatten().find(|f| f["id"] == id.as_str()) {
-                name.set(s(f, "name").to_string());
-            }
-        });
-    }
-    // a display with the same id is installed already: the file waits here until the user decides
-    let pending = RwSignal::new_local(None::<(web_sys::File, String)>);
-    let import = move |f: web_sys::File, replace: bool| {
-        spawn_local(async move {
-            let q =
-                format!("/api/faces/import?name={}{}", api::enc(&f.name()), if replace { "&replace=1" } else { "" });
-            match api::post_raw(&q, f.clone()).await {
-                Ok(r) if r["id"].is_string() => {
-                    pending.set(None);
-                    edit_key(st, |k| k["action"]["face"] = r["id"].clone());
-                    st.toast(tr("Anzeige übernommen."), false, None);
-                }
-                Ok(r) if r["error"] == "exists" => {
-                    let v = |k| Some(s(&r, k)).filter(|v| !v.is_empty()).unwrap_or("–").to_string();
-                    let msg = trf!(
-                        "„{}“ ist schon installiert ({}). Durch {} ersetzen?",
-                        s(&r, "name"),
-                        v("installed"),
-                        v("version")
-                    );
-                    pending.set(Some((f, msg)));
-                }
-                Ok(r) => st.toast(&trf!("Anzeige: {}", s(&r, "error")), true, None),
-                Err(e) => st.toast(&trf!("Anzeige: {}", e), true, None),
-            }
-        });
-    };
-    let export_name = format!("{face}.deckface");
-    view! {
-        <label>
-            <span>{tr("Sekunden anzeigen")}</span>
-            <input
-                type="checkbox"
-                prop:checked=seconds
-                on:change=move |e| {
-                    let on = event_target_checked(&e);
-                    edit_key(st, |k| k["action"]["seconds"] = json!(on));
-                }
-            />
-        </label>
-        <div class="links" style="display:flex;gap:12px;flex-wrap:wrap">
-            <a class="lnk" on:click=move |_| { if let Some(i) = file_input.get() { i.click(); } }>
-                {tr("Anzeige laden (.deckface, SVG) …")}
-            </a>
-            {own
-                .then(|| {
-                    view! {
-                        <a
-                            class="lnk"
-                            href=move || format!("/api/faces/export?page={}&key={WIDE}", api::enc(&st.page.get()))
-                            download=export_name
-                        >
-                            {tr("Als .deckface speichern")}
-                        </a>
-                        <a
-                            class="lnk"
-                            on:click=move |_| edit_key(st, |k| { k["action"].as_object_mut().map(|o| o.remove("face")); })
-                        >
-                            {tr("Standard-Uhr")}
-                        </a>
-                    }
-                })}
-            <a class="lnk" href="/api/clock-template.svg" download="uhr-vorlage.svg">{tr("Vorlage herunterladen")}</a>
-        </div>
-        {move || {
-            pending
-                .get()
-                .map(|(_, msg)| {
-                    view! {
-                        <p class="hint" style="margin:0">{msg}</p>
-                        <div class="row">
-                            <button on:click=move |_| {
-                                if let Some((f, _)) = pending.get_untracked() {
-                                    import(f, true);
-                                }
-                            }>{tr("Ersetzen")}</button>
-                            <button on:click=move |_| pending.set(None)>{tr("Abbrechen")}</button>
-                        </div>
-                    }
-                })
-        }}
-        <input
-            type="file"
-            accept=".deckface,.svg,image/svg+xml"
-            class="hidden"
-            node_ref=file_input
-            on:change=move |e| {
-                let inp: web_sys::HtmlInputElement = event_target(&e);
-                if let Some(f) = inp.files().and_then(|f| f.get(0)) {
-                    import(f, false);
-                }
-                inp.set_value("");
-            }
-        />
-        <p class="hint" style="margin:0">
-            {move || if own { trf!("Eigene Anzeige: {}.", name.get()) } else { tr("Standard-Uhr aktiv.").to_string() }}
-            " "
-            {tr("Ein SVG mit 432 × 196 px. Platzhalter: {HH} {MM} {SS} {:SS} {H} {hh} {AMPM} {DAY} {DD} {MO} {YYYY} {DATE} {DAYPCT} {DAYFRAC} (0–1, z. B. für scale()).")}
-        </p>
     }
 }

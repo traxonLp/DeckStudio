@@ -502,13 +502,56 @@ impl Studio {
     /// Picture of an installed display for the selection: its preview.png, else the design with the
     /// default settings and no data (browsing the selection fetches nothing).
     pub fn face_preview(&self, id: &str) -> anyhow::Result<Vec<u8>> {
+        let en = i18n::get() == i18n::Lang::En;
+        if id.is_empty() {
+            return crate::clock::png(None, None, &chrono::Local::now(), false, en, &HashMap::new());
+        }
         let f = self.faces.get(id).map_err(anyhow::Error::msg)?;
         if let Ok(p) = std::fs::read(f.dir.join("preview.png")) {
             return Ok(p);
         }
-        let data = f.settings(&Map::new()).into_iter().map(|(k, v)| (format!("setting.{k}"), v)).collect();
-        let en = i18n::get() == i18n::Lang::En;
+        let mut data: HashMap<String, Value> =
+            f.settings(&Map::new()).into_iter().map(|(k, v)| (format!("setting.{k}"), v)).collect();
+        // known sources without data: their fields show the fallback ("–"), not the raw placeholder
+        for src in &f.sources {
+            data.insert(format!("{}.@ok", src.id), json!(0));
+        }
         crate::clock::png(Some(&f.svg), Some(&f.dir), &chrono::Local::now(), false, en, &data)
+    }
+
+    /// The installed displays, each with `used`: how many keys show it.
+    pub fn faces_list(&self) -> Value {
+        let cfg = self.cfg();
+        let used: Vec<String> = iter_actions(&cfg).into_iter().map(|a| sget(&a.2, "face").to_string()).collect();
+        let mut list = self.faces.list();
+        for f in &mut list {
+            f["used"] = json!(used.iter().filter(|u| f["id"] == u.as_str()).count());
+        }
+        Value::Array(list)
+    }
+
+    /// The display of a key and the settings it sees.
+    fn key_face(&self, page_id: &str, key: &str) -> anyhow::Result<(Arc<crate::faces::Face>, Map<String, Value>)> {
+        let keys = self.page_keys(Some(page_id));
+        let a = keys.get(key).map_or(&Value::Null, |k| &k["action"]);
+        let f = self.faces.get(sget(a, "face")).map_err(anyhow::Error::msg)?;
+        let settings = f.settings(a["settings"].as_object().unwrap_or(&Map::new()));
+        Ok((f, settings))
+    }
+
+    /// State of the data sources of a key's display (editor: one line per source).
+    pub fn face_status(&self, page_id: &str, key: &str) -> Value {
+        match self.key_face(page_id, key) {
+            Ok((f, settings)) => json!({"sources": self.data.status_of(&f.sources, &settings), "problems": f.problems}),
+            Err(e) => json!({"sources": [], "error": e.to_string()}),
+        }
+    }
+
+    /// "Jetzt abrufen" for a key's display.
+    pub fn face_refresh(&self, page_id: &str, key: &str) -> anyhow::Result<()> {
+        let (f, settings) = self.key_face(page_id, key)?;
+        self.data.refresh(&f.sources, &settings);
+        Ok(())
     }
 
     /// The display of a key as a `.deckface` (ZIP), with the key's settings as defaults.

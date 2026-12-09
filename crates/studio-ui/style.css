@@ -443,6 +443,15 @@ button.reset:hover { color:#fff; border-color:var(--line); transform:rotate(-180
 .wp.cur span { color:#fff; }
 .wp .x.arm { width:auto; padding:0 6px; }
 .wps .hint { grid-column:1 / -1; margin:0; }
+/* own displays on the wide key (faces.rs) */
+.wps.faces .wp img, .wps.faces .wp .go { aspect-ratio:432/196; }
+.wp.broken img { opacity:.3; }
+.wp.broken { cursor:default; }
+.hint.warn, .srcs .warn { color:var(--warn); }
+.srcs { display:flex; flex-direction:column; gap:5px; font-size:9.5px; }
+.srcs .src { display:flex; gap:10px; justify-content:space-between; color:var(--muted); min-width:0; }
+.srcs .src b { flex:0 0 auto; max-width:55%; font-weight:500; color:var(--fg); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.srcs .src span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:right; }
 .pfoot { display:flex; gap:18px; padding:14px 20px; border-top:1px solid var(--line); color:var(--dim); font-size:9px; letter-spacing:.14em; text-transform:uppercase; flex-wrap:wrap; }
 .pfoot b { color:var(--fg); font-weight:500; font-variant-numeric:tabular-nums; }
 
