@@ -11,6 +11,7 @@ mod market;
 mod model;
 mod panel;
 mod rail;
+mod select;
 mod store;
 mod updates;
 mod wallpaper;

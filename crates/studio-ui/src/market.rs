@@ -10,6 +10,7 @@ use wasm_bindgen::JsCast;
 
 use crate::api;
 use crate::model::{self, WIDE, s};
+use crate::select::{Select, opts};
 use crate::store::{InfoWhat, Over, Store, use_store};
 
 /// Dark backdrop with a box; a click on the backdrop closes it.
@@ -210,11 +211,11 @@ pub fn Market() -> impl IntoView {
                 {tab("profile", tr("Profile"))}
                 {tab("icons", "Icons")}
                 <input placeholder=tr("Suchen …") prop:value=move || q.get() on:input=move |e| q.set(event_target_value(&e)) />
-                <select prop:value=move || sort.get() on:change=move |e| sort.set(event_target_value(&e))>
-                    <option value="popular">{tr("Beliebt")}</option>
-                    <option value="updated">{tr("Neu")}</option>
-                    <option value="name">"Name"</option>
-                </select>
+                <Select
+                    value=sort
+                    options=opts(&[("popular", tr("Beliebt")), ("updated", tr("Neu")), ("name", "Name")])
+                    on_change=move |v: String| sort.set(v)
+                />
                 <button class="icon" title=tr("Katalog neu laden") on:click=move |_| { st.market.set(Value::Null); spawn_local(load_market(st, true)); }>
                     <i class="fa-solid fa-arrows-rotate"></i>
                 </button>

@@ -17,6 +17,7 @@ use wasm_bindgen_futures::JsFuture;
 
 use crate::api;
 use crate::model::{self, s};
+use crate::select::{Select, opts};
 use crate::store::{Store, use_store};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -833,23 +834,18 @@ fn ExportBar(icons_n: Signal<usize>) -> impl IntoView {
             </label>
             <label>
                 <span style="width:auto">{tr("Ziel")}</span>
-                <select
+                <Select
                     id="gTarget"
-                    aria-label=tr("Deck-Seite")
-                    prop:value=move || g.target.get()
-                    on:change=move |e| g.target.set(event_target_value(&e))
-                >
-                    {move || {
+                    aria_label=tr("Deck-Seite")
+                    value=g.target
+                    options=Signal::derive(move || {
                         let (prof, pages) = targets(st);
-                        let t = g.target.get_untracked();
-                        let mut v = vec![view! { <option value="new".to_string() selected=t == "new">{trf!("+ Neue Seite in „{}“", prof)}</option> }];
-                        v.extend(pages.into_iter().map(|(id, l)| {
-                            let sel = id == t;
-                            view! { <option value=id selected=sel>{l}</option> }
-                        }));
-                        v.collect_view()
-                    }}
-                </select>
+                        let mut v = vec![("new".to_string(), trf!("+ Neue Seite in „{}“", prof))];
+                        v.extend(pages);
+                        v
+                    })
+                    on_change=move |v: String| g.target.set(v)
+                />
             </label>
             <button
                 class="primary"
@@ -1101,11 +1097,12 @@ fn KeyPane() -> impl IntoView {
             </div>
             <div class="grp">"Icon"</div>
             <div class="row">
-                <select style="flex:0 0 auto" prop:value=move || style.get() on:change=move |e| style.set(event_target_value(&e))>
-                    <option value="solid">"Solid"</option>
-                    <option value="regular">"Regular"</option>
-                    <option value="brands">"Brands"</option>
-                </select>
+                <Select
+                    style="flex:0 0 auto"
+                    value=style
+                    options=opts(&[("solid", "Solid"), ("regular", "Regular"), ("brands", "Brands")])
+                    on_change=move |v: String| style.set(v)
+                />
                 <input
                     type="search"
                     placeholder=tr("Suchen: play, volume, claude…")
@@ -1172,17 +1169,11 @@ fn KeyPane() -> impl IntoView {
             {tile_range(g, tr("Textgröße"), 6.0, 30.0, |t| t.label_size, |t, v| t.label_size = v)}
             <label>
                 <span>"Position"</span>
-                <select
-                    prop:value=move || g.proj.with(|p| p.tiles[g.sel.get()].label_pos.clone())
-                    on:change=move |e| {
-                        let v = event_target_value(&e);
-                        g.edit_tile(|t| t.label_pos = v);
-                    }
-                >
-                    <option value="bottom">{tr("Unten")}</option>
-                    <option value="top">{tr("Oben")}</option>
-                    <option value="center">{tr("Mitte")}</option>
-                </select>
+                <Select
+                    value=Signal::derive(move || g.proj.with(|p| p.tiles[g.sel.get()].label_pos.clone()))
+                    options=opts(&[("bottom", tr("Unten")), ("top", tr("Oben")), ("center", tr("Mitte"))])
+                    on_change=move |v: String| g.edit_tile(|t| t.label_pos = v)
+                />
                 {reset(move || g.edit_tile(|t| t.label_pos = Tile::default().label_pos))}
             </label>
             <div class="grp">{tr("Hintergrund")}</div>

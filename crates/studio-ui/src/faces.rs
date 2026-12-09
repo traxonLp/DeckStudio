@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use crate::api;
 use crate::model::{self, WIDE, s};
 use crate::panel::edit_key;
+use crate::select::Select;
 use crate::store::Store;
 
 /// Install a `.deckface` or an SVG and show it on the selected key if it has the key's size. A display with
@@ -380,18 +381,19 @@ fn setting_field(st: Store, v: Memo<Value>, d: Value) -> impl IntoView {
             let opts2 = opts.clone();
             let cur = text_of(&v.get_untracked()["action"]["settings"][&id]);
             let cur = if cur.is_empty() { default.clone() } else { cur };
+            let at = opts.iter().position(|(val, _)| text_of(val) == cur).unwrap_or(0).to_string();
+            let list: Vec<(String, String)> =
+                opts.into_iter().enumerate().map(|(i, (_, l))| (i.to_string(), l)).collect();
             view! {
-                <select on:change=move |e| {
-                    if let Some((val, _)) = event_target_value(&e).parse::<usize>().ok().and_then(|i| opts2.get(i)) {
-                        set(Some(val.clone()));
+                <Select
+                    value=at
+                    options=list
+                    on_change=move |i: String| {
+                        if let Some((val, _)) = i.parse::<usize>().ok().and_then(|i| opts2.get(i)) {
+                            set(Some(val.clone()));
+                        }
                     }
-                }>
-                    {opts
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, (val, l))| view! { <option value=i.to_string() selected=text_of(&val) == cur>{l}</option> })
-                        .collect_view()}
-                </select>
+                />
             }
             .into_any()
         }

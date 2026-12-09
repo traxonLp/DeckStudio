@@ -11,6 +11,7 @@ use wasm_bindgen::JsCast;
 
 use crate::api;
 use crate::model::{self, WIDE, s};
+use crate::select::Select;
 use crate::store::{Pane, use_store};
 
 #[component]
@@ -56,18 +57,11 @@ pub fn TopBar() -> impl IntoView {
         <div class="topbar">
             <label>
                 <span style="width:auto">{tr("Profil")}</span>
-                <select on:change=move |e| st.goto(event_target_value(&e), None)>
-                    {move || {
-                        let cur = st.profile.get();
-                        profiles()
-                            .into_iter()
-                            .map(|(id, label)| {
-                                let sel = id == cur;
-                                view! { <option value=id selected=sel>{label}</option> }
-                            })
-                            .collect_view()
-                    }}
-                </select>
+                <Select
+                    value=st.profile
+                    options=Signal::derive(profiles)
+                    on_change=move |v: String| st.goto(v, None)
+                />
             </label>
             <span class="sl">"/"</span>
             <span id="pageTitle">{title}</span>

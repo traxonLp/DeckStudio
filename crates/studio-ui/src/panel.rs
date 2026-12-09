@@ -9,6 +9,7 @@ use wasm_bindgen::JsCast;
 
 use crate::api;
 use crate::model::{self, WIDE, s};
+use crate::select::{Select, opts};
 use crate::store::{Pane, Store, use_store};
 
 /// Two clicks to confirm (embedded webviews often swallow window.confirm).
@@ -337,15 +338,12 @@ fn KeyPane() -> impl IntoView {
             </label>
             <div class="stil">
                 <span class="lbl" style="width:72px;flex-shrink:0">{tr("Stil")}</span>
-                <select
-                    aria-label=tr("Position")
-                    prop:value=move || font("Align").as_str().unwrap_or("bottom").to_string()
-                    on:change=move |e| set_font("Align", json!(event_target_value(&e)))
-                >
-                    <option value="bottom">{tr("Unten")}</option>
-                    <option value="center">{tr("Mitte")}</option>
-                    <option value="top">{tr("Oben")}</option>
-                </select>
+                <Select
+                    aria_label=tr("Position")
+                    value=Signal::derive(move || font("Align").as_str().unwrap_or("bottom").to_string())
+                    options=opts(&[("bottom", tr("Unten")), ("center", tr("Mitte")), ("top", tr("Oben"))])
+                    on_change=move |v: String| set_font("Align", json!(v))
+                />
                 <input
                     type="number"
                     min="6"
@@ -726,12 +724,11 @@ fn ActionFields(v: Memo<Value>) -> impl IntoView {
                     view! {
                         <label>
                             <span>{tr("Taste")}</span>
-                            <select on:change=move |e| set("keys", json!(event_target_value(&e)))>
-                                {model::MEDIA
-                                    .iter()
-                                    .map(|m| view! { <option selected=cur == *m>{*m}</option> })
-                                    .collect_view()}
-                            </select>
+                            <Select
+                                value=cur
+                                options={model::MEDIA.iter().map(|m| (m.to_string(), m.to_string())).collect::<Vec<_>>()}
+                                on_change=move |v: String| set("keys", json!(v))
+                            />
                         </label>
                     }
                         .into_any()
@@ -770,8 +767,14 @@ fn ActionFields(v: Memo<Value>) -> impl IntoView {
                     view! {
                         <label>
                             <span>{tr("Ziel")}</span>
-                            <select on:change=move |e| {
-                                let mut val = event_target_value(&e);
+                            <Select
+                                value=cur
+                                options={
+                                    let mut v = vec![(String::new(), tr("– neu anlegen –").to_string())];
+                                    v.extend(fs);
+                                    v
+                                }
+                                on_change=move |mut val: String| {
                                 if val.is_empty() {
                                     let pid = st.profile.get_untracked();
                                     st.cfg.update(|c| val = model::new_page(c, &pid, true));
@@ -782,13 +785,8 @@ fn ActionFields(v: Memo<Value>) -> impl IntoView {
                                     });
                                 }
                                 set("page", json!(val));
-                            }>
-                                <option value="">{tr("– neu anlegen –")}</option>
-                                {fs
-                                    .into_iter()
-                                    .map(|(id, l)| { let sel = id == cur; view! { <option value=id selected=sel>{l}</option> } })
-                                    .collect_view()}
-                            </select>
+                            }
+                            />
                         </label>
                         {exists.then(|| view! {
                             <div class="row">
@@ -808,10 +806,15 @@ fn ActionFields(v: Memo<Value>) -> impl IntoView {
                     view! {
                         <label>
                             <span>{tr("Profil")}</span>
-                            <select on:change=move |e| set("profile", json!(event_target_value(&e)))>
-                                <option value="" selected=cur.is_empty()>"–"</option>
-                                {ps.into_iter().map(|(id, n)| { let sel = id == cur; view! { <option value=id selected=sel>{n}</option> } }).collect_view()}
-                            </select>
+                            <Select
+                                value=cur
+                                options={
+                                    let mut v = vec![(String::new(), "–".to_string())];
+                                    v.extend(ps);
+                                    v
+                                }
+                                on_change=move |v: String| set("profile", json!(v))
+                            />
                         </label>
                     }
                         .into_any()
@@ -821,10 +824,11 @@ fn ActionFields(v: Memo<Value>) -> impl IntoView {
                     view! {
                         <label>
                             <span>{tr("Modus")}</span>
-                            <select on:change=move |e| set("mode", json!(event_target_value(&e)))>
-                                <option value="step" selected=!set_mode>{tr("+/- Schritt")}</option>
-                                <option value="set" selected=set_mode>{tr("Fester Wert")}</option>
-                            </select>
+                            <Select
+                                value={if set_mode { "set" } else { "step" }.to_string()}
+                                options=opts(&[("step", tr("+/- Schritt")), ("set", tr("Fester Wert"))])
+                                on_change=move |v: String| set("mode", json!(v))
+                            />
                         </label>
                         <label>
                             <span>{tr("Wert")}</span>
@@ -848,9 +852,11 @@ fn ActionFields(v: Memo<Value>) -> impl IntoView {
                     view! {
                         <label>
                             <span>{tr("Anzeige")}</span>
-                            <select on:change=move |e| set("mode", json!(event_target_value(&e).parse::<i64>().unwrap_or(1)))>
-                                {model::SMALL.iter().map(|(m, n)| view! { <option value=m.to_string() selected=*m == cur>{tr(n)}</option> }).collect_view()}
-                            </select>
+                            <Select
+                                value=cur.to_string()
+                                options={model::SMALL.iter().map(|(m, n)| (m.to_string(), tr(n).to_string())).collect::<Vec<_>>()}
+                                on_change=move |v: String| set("mode", json!(v.parse::<i64>().unwrap_or(1)))
+                            />
                         </label>
                         {(cur == 2).then(|| hint(tr("Bei „Hintergrundbild“ wird das Bild der Taste gezeigt (breit, 2 Felder).")))}
                     }
@@ -877,10 +883,14 @@ fn ActionFields(v: Memo<Value>) -> impl IntoView {
                                 </p>
                                 <label>
                                     <span>{tr("Darstellung")}</span>
-                                    <select
-                                        prop:value=look
-                                        on:change=move |e| {
-                                            let mode = event_target_value(&e);
+                                    <Select
+                                        value=Signal::derive(move || look().to_string())
+                                        options=opts(&[
+                                            ("plugin", tr("Vom Plugin (wechselt mit dem Status)")),
+                                            ("fixed", tr("Fest, ohne Umschalten")),
+                                            ("own", tr("Eigenes Bild behalten")),
+                                        ])
+                                        on_change=move |mode: String| {
                                             edit_key(st, |k| {
                                                 if let Some(o) = k.as_object_mut() {
                                                     o.remove("keep_icon");
@@ -893,11 +903,7 @@ fn ActionFields(v: Memo<Value>) -> impl IntoView {
                                                 }
                                             });
                                         }
-                                    >
-                                        <option value="plugin" selected=move || look() == "plugin">{tr("Vom Plugin (wechselt mit dem Status)")}</option>
-                                        <option value="fixed" selected=move || look() == "fixed">{tr("Fest, ohne Umschalten")}</option>
-                                        <option value="own" selected=move || look() == "own">{tr("Eigenes Bild behalten")}</option>
-                                    </select>
+                                    />
                                 </label>
                                 {move || match look() {
                                     "own" => Some(hint(tr("Bild und Text des Plugins ausblenden, die Taste zeigt ihr eigenes Bild (z. B. das Wallpaper).")).into_any()),
@@ -974,6 +980,11 @@ fn PropertyInspector(v: Memo<Value>) -> impl IntoView {
         {
             style.set_text_content(Some(css));
             let _ = h.append_child(&style);
+            // the plugin's dropdowns in the style of the app
+            if let Ok(js) = d.create_element("script") {
+                js.set_text_content(Some(include_str!("pi_select.js")));
+                let _ = h.append_child(&js);
+            }
         }
     };
     view! {
