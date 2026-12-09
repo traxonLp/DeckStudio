@@ -236,10 +236,21 @@ pub fn render_svg_wh(data: &[u8], w: u32, h: u32) -> anyhow::Result<RgbaImage> {
     render_tree(data, &opt, w, h)
 }
 
-/// Like [`render_svg_wh`] for designs from others (own displays): `<image>` only takes embedded
-/// `data:` URIs, never files on this computer or URLs.
-pub fn render_svg_sandboxed(data: &[u8], w: u32, h: u32) -> anyhow::Result<RgbaImage> {
-    let resolver = resvg::usvg::ImageHrefResolver { resolve_string: Box::new(|_, _| None), ..Default::default() };
+/// Like [`render_svg_wh`] for designs from others (own displays): `<image>` takes embedded `data:` URIs
+/// and relative paths to files inside `dir` (the display's folder), never other files on this computer
+/// or URLs.
+pub fn render_svg_sandboxed(data: &[u8], w: u32, h: u32, dir: Option<&Path>) -> anyhow::Result<RgbaImage> {
+    let dir = dir.map(Path::to_path_buf);
+    let load = resvg::usvg::ImageHrefResolver::default_string_resolver();
+    let resolve_string: resvg::usvg::ImageHrefStringResolverFn = Box::new(move |href, opt| {
+        let href = href.trim();
+        if href.contains(':') || href.starts_with(['/', '\\']) {
+            return None;
+        }
+        let file = crate::paths::inside(dir.as_deref()?, href).filter(|f| f.is_file())?;
+        load(file.to_str()?, opt)
+    });
+    let resolver = resvg::usvg::ImageHrefResolver { resolve_string, ..Default::default() };
     let opt = resvg::usvg::Options { fontdb: fontdb().clone(), image_href_resolver: resolver, ..Default::default() };
     render_tree(data, &opt, w, h)
 }

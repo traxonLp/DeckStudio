@@ -85,6 +85,8 @@ pub struct Studio {
     changes: tokio::sync::watch::Sender<u64>,
     /// data sources of own displays
     pub data: Arc<crate::datasrc::Hub>,
+    /// installed own displays (.deckface)
+    pub faces: crate::faces::Faces,
 }
 
 fn pages_of(cfg: &Value, profile: &str) -> Vec<String> {
@@ -121,6 +123,34 @@ fn for_each_action_mut(cfg: &mut Value, mut f: impl FnMut(&mut Value)) {
     }
 }
 
+/// Own designs used to be stored in the key action (`svg`, `sources`). Now they are displays in the
+/// faces folder and the action names one (`face`); the setting values stay in the action.
+fn migrate_inline_designs(cfg: &mut Value, faces: &crate::faces::Faces) -> bool {
+    let mut changed = false;
+    for_each_action_mut(cfg, |a| {
+        if a.get("svg").is_none() {
+            return;
+        }
+        let svg = sget(a, "svg").to_string();
+        if !svg.trim().is_empty() {
+            let values = a["settings"].as_object().cloned().unwrap_or_default();
+            match faces.install_inline(&svg, &a["sources"], &values) {
+                Ok(id) => a["face"] = json!(id),
+                Err(e) => {
+                    tracing::error!("Eigenes Design nicht übernommen: {e}");
+                    return;
+                }
+            }
+        }
+        if let Some(o) = a.as_object_mut() {
+            o.remove("svg");
+            o.remove("sources");
+        }
+        changed = true;
+    });
+    changed
+}
+
 fn is_plugin(a: &Value) -> bool {
     a["type"] == "plugin"
 }
@@ -132,9 +162,15 @@ fn int(v: &Value) -> Option<i64> {
 impl Studio {
     pub fn new(paths: Paths) -> anyhow::Result<Arc<Studio>> {
         paths.ensure()?;
-        let (cfg, warning) = config::load(&paths.config);
+        let (mut cfg, warning) = config::load(&paths.config);
         if let Some(w) = &warning {
             tracing::warn!("{w}");
+        }
+        let faces = crate::faces::Faces::new(paths.faces.clone());
+        if migrate_inline_designs(&mut cfg, &faces)
+            && let Err(e) = config::save(&paths.config, &cfg)
+        {
+            tracing::error!("config.json speichern fehlgeschlagen: {e}");
         }
         let profile = sget(&cfg, "default_profile").to_string();
         let page = pages_of(&cfg, &profile).first().cloned().unwrap_or_default();
@@ -165,6 +201,7 @@ impl Studio {
             warning: Mutex::new(warning),
             changes: tokio::sync::watch::Sender::new(0),
             data: crate::datasrc::Hub::new(),
+            faces,
         }))
     }
 
@@ -239,6 +276,7 @@ impl Studio {
         by: Option<String>,
     ) -> Result<u64, ConfigError> {
         config::validate(&cfg).map_err(ConfigError::Invalid)?;
+        migrate_inline_designs(&mut cfg, &self.faces);
         let new_ids: BTreeSet<String> =
             iter_actions(&cfg).iter().filter(|a| is_plugin(&a.2)).map(|a| sget(&a.2, "actionid").to_string()).collect();
         let (rev, gone, brightness) = {
@@ -425,42 +463,64 @@ impl Studio {
         }
     }
 
-    /// The own clock for this wide-key action, as of now. A broken own design falls back to the
-    /// built-in one (and is logged once, not every second).
+    /// The own display for this wide-key action, as of now. A display that is missing or can not be
+    /// drawn falls back to the built-in clock (and is logged once, not every second).
     fn own_clock_png(&self, a: &Value, seconds: bool) -> Option<Vec<u8>> {
-        static LAST_BAD: Mutex<u64> = Mutex::new(0);
-        static LAST_BAD_SOURCES: Mutex<String> = Mutex::new(String::new());
+        static LAST_BAD: Mutex<String> = Mutex::new(String::new());
         let en = i18n::get() == i18n::Lang::En;
         let now = chrono::Local::now();
-        let tpl = a["svg"].as_str().filter(|t| !t.trim().is_empty());
-        let (defs, bad) = crate::datasrc::parse_sources(&a["sources"]);
-        let bad = bad.join("; ");
-        if *LAST_BAD_SOURCES.lock() != bad {
-            if !bad.is_empty() {
-                self.log(&format!("Datenquellen: {bad}"));
+        let empty = Map::new();
+        let values = a["settings"].as_object().unwrap_or(&empty);
+        let face = match sget(a, "face") {
+            "" => Ok(None),
+            id => self.faces.get(id).and_then(|f| match f.size() {
+                "wide" => Ok(Some(f)),
+                _ => Err(format!("Anzeige „{id}“ ist für normale Tasten, nicht für die breite")),
+            }),
+        };
+        let render = |face: Option<&crate::faces::Face>| {
+            let settings = face.map_or_else(|| values.clone(), |f| f.settings(values));
+            let mut data = face.map(|f| self.data.values(&f.sources, &settings)).unwrap_or_default();
+            for (k, v) in settings {
+                data.insert(format!("setting.{k}"), v);
             }
-            *LAST_BAD_SOURCES.lock() = bad;
-        }
-        let empty = serde_json::Map::new();
-        let settings = a["settings"].as_object().unwrap_or(&empty);
-        let mut data = self.data.values(&defs, settings);
-        for (k, v) in settings {
-            data.insert(format!("setting.{k}"), v.clone());
-        }
-        crate::clock::png(tpl, &now, seconds, en, &data)
+            crate::clock::png(face.map(|f| f.svg.as_str()), face.map(|f| f.dir.as_path()), &now, seconds, en, &data)
+        };
+        face.map_err(anyhow::Error::msg)
+            .and_then(|f| render(f.as_deref()))
             .or_else(|e| {
-                let h = tpl.map_or(0, |t| {
-                    use std::hash::{Hash, Hasher};
-                    let mut hs = std::collections::hash_map::DefaultHasher::new();
-                    t.hash(&mut hs);
-                    hs.finish() | 1
-                });
-                if std::mem::replace(&mut *LAST_BAD.lock(), h) != h {
-                    self.log(&format!("Eigenes Uhr-Design nicht lesbar, zeige Standard: {e}"));
+                let e = e.to_string();
+                if *LAST_BAD.lock() != e {
+                    self.log(&format!("Eigene Anzeige nicht darstellbar, zeige Standard-Uhr: {e}"));
+                    *LAST_BAD.lock() = e;
                 }
-                crate::clock::png(None, &now, seconds, en, &data)
+                render(None)
             })
             .ok()
+    }
+
+    /// Picture of an installed display for the selection: its preview.png, else the design with the
+    /// default settings and no data (browsing the selection fetches nothing).
+    pub fn face_preview(&self, id: &str) -> anyhow::Result<Vec<u8>> {
+        let f = self.faces.get(id).map_err(anyhow::Error::msg)?;
+        if let Ok(p) = std::fs::read(f.dir.join("preview.png")) {
+            return Ok(p);
+        }
+        let data = f.settings(&Map::new()).into_iter().map(|(k, v)| (format!("setting.{k}"), v)).collect();
+        let en = i18n::get() == i18n::Lang::En;
+        crate::clock::png(Some(&f.svg), Some(&f.dir), &chrono::Local::now(), false, en, &data)
+    }
+
+    /// The display of a key as a `.deckface` (ZIP), with the key's settings as defaults.
+    pub fn export_face(&self, page_id: &str, key: &str) -> anyhow::Result<Vec<u8>> {
+        let keys = self.page_keys(Some(page_id));
+        let a = keys.get(key).map_or(&Value::Null, |k| &k["action"]);
+        let id = sget(a, "face");
+        if id.is_empty() {
+            anyhow::bail!(i18n::tr("Diese Taste zeigt keine eigene Anzeige."));
+        }
+        let empty = Map::new();
+        self.faces.export(id, a["settings"].as_object().unwrap_or(&empty))
     }
 
     /// The own clock of a page's wide key (editor preview).
@@ -1179,5 +1239,34 @@ impl Studio {
         if let Some(f) = self.on_shutdown.get() {
             f();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inline_designs_become_displays() {
+        let root = std::env::temp_dir().join(format!("deckd-migrate-{}", std::process::id()));
+        let faces = crate::faces::Faces::new(root.clone());
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="432" height="196"><text>{HH}</text></svg>"#;
+        let mut cfg = json!({"pages": {"p1": {"keys": {
+            "3_2": {"action": {"type": "smallwindow", "mode": 3, "svg": svg, "settings": {"league": "Settlers"},
+                "sources": [{"id": "poe", "url": "https://poe.ninja/x?l={setting.league}"}]}},
+            "0_0": {"action": {"type": "smallwindow", "mode": 3, "svg": ""}},
+            "1_0": {"action": {"type": "hotkey"}}
+        }}}});
+        assert!(migrate_inline_designs(&mut cfg, &faces));
+        let a = &cfg["pages"]["p1"]["keys"]["3_2"]["action"];
+        let id = sget(a, "face");
+        assert!(id.starts_with("custom-") && a.get("svg").is_none() && a.get("sources").is_none());
+        assert_eq!(a["settings"]["league"], "Settlers");
+        let f = faces.get(id).unwrap();
+        assert_eq!(f.sources.len(), 1);
+        assert_eq!(f.settings(&Map::new()).len(), 0, "the value stays in the key");
+        assert_eq!(cfg["pages"]["p1"]["keys"]["0_0"]["action"], json!({"type": "smallwindow", "mode": 3}));
+        assert!(!migrate_inline_designs(&mut cfg, &faces), "nothing left to do");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

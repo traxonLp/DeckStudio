@@ -299,6 +299,15 @@ fn get(app: &App, path: &str, q: &HashMap<String, String>) -> anyhow::Result<Out
             None => json_out(404, json!({"error": "none"})),
         },
         "/api/datasources" => json_out(200, st.data.status()),
+        "/api/faces" => json_out(200, json!(st.faces.list())),
+        "/api/faces/preview.png" => match st.face_preview(q.get("id").map_or("", String::as_str)) {
+            Ok(png) => bytes_out("image/png", png),
+            Err(e) => json_out(404, json!({"error": e.to_string()})),
+        },
+        "/api/faces/export" => {
+            let (page, key) = (q.get("page").map_or("", String::as_str), q.get("key").map_or("3_2", String::as_str));
+            bytes_out("application/zip", st.export_face(page, key)?)
+        }
         "/api/clock-template.svg" => bytes_out("image/svg+xml", crate::clock::DEFAULT_TEMPLATE.as_bytes().to_vec()),
         "/api/market" => json_out(
             200,
@@ -387,6 +396,10 @@ fn post(app: &App, path: &str, q: &HashMap<String, String>, body: &[u8]) -> anyh
                 Err(e) => json_out(500, json!({"error": e.to_string()})),
             }
         }
+        "/api/faces/import" => match st.faces.import(body, qs("name").unwrap_or(""), qs("replace") == Some("1"))? {
+            crate::faces::Import::Done(id) => json_out(200, json!({"id": id})),
+            crate::faces::Import::Exists(info) => json_out(409, info),
+        },
         "/api/icon" => json_out(200, json!({"icon": st.save_icon(body, qs("wide") == Some("1"))?})),
         "/api/goto" => {
             let b = body_json(body)?;

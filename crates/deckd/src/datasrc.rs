@@ -240,7 +240,7 @@ pub struct SourceDef {
     fields: Vec<(String, String)>,
 }
 
-fn is_name(s: &str) -> bool {
+pub fn is_name(s: &str) -> bool {
     !s.is_empty() && s.len() <= 40 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
@@ -268,6 +268,18 @@ impl SourceDef {
             fields.push((name.clone(), path.to_string()));
         }
         Ok(SourceDef { id, kind, target, every, fields })
+    }
+
+    /// For `file-*`: the setting that holds the path (`{setting.x}` -> `x`).
+    pub fn file_setting(&self) -> Option<&str> {
+        self.kind.is_file().then(|| self.target.strip_prefix("{setting.")?.strip_suffix('}')).flatten()
+    }
+
+    /// For `http-*`: the host part of the URL as written (it may contain `{setting.…}`).
+    pub fn host(&self) -> Option<&str> {
+        let rest = self.target.split_once("://")?.1;
+        let host = rest.split(['/', '?', '#']).next()?;
+        Some(host.rsplit_once('@').map_or(host, |(_, h)| h)).filter(|h| !h.is_empty() && !self.kind.is_file())
     }
 
     /// The URL or path with the settings filled in.

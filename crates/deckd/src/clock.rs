@@ -96,16 +96,18 @@ pub fn fill(
     fill_data(&svg, data, english)
 }
 
-/// The clock as PNG (W x H). `template`: an own SVG design, None for the built-in one.
+/// The clock as PNG (W x H). `template`: an own SVG design, None for the built-in one. `dir`: the
+/// display's folder, the only place its `<image>` elements may load files from.
 pub fn png(
     template: Option<&str>,
+    dir: Option<&std::path::Path>,
     now: &chrono::DateTime<Local>,
     seconds: bool,
     english: bool,
     data: &HashMap<String, Value>,
 ) -> anyhow::Result<Vec<u8>> {
     let svg = fill(template.unwrap_or(DEFAULT_TEMPLATE), now, seconds, english, data);
-    Ok(images::encode_png(&images::render_svg_sandboxed(svg.as_bytes(), W, H)?))
+    Ok(images::encode_png(&images::render_svg_sandboxed(svg.as_bytes(), W, H, dir)?))
 }
 
 #[cfg(test)]
@@ -145,10 +147,10 @@ mod tests {
         for tpl in
             [None, Some(r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="5"><text>{HH}</text></svg>"#)]
         {
-            let img = image::load_from_memory(&png(tpl, &t, true, false, &HashMap::new()).unwrap()).unwrap();
+            let img = image::load_from_memory(&png(tpl, None, &t, true, false, &HashMap::new()).unwrap()).unwrap();
             assert_eq!((img.width(), img.height()), (W, H));
         }
-        assert!(png(Some("no svg"), &t, false, false, &HashMap::new()).is_err());
+        assert!(png(Some("no svg"), None, &t, false, false, &HashMap::new()).is_err());
         // a design can not read files from this computer
         let f = std::env::temp_dir().join(format!("deckd-clock-{}.png", std::process::id()));
         std::fs::write(&f, images::encode_png(&image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]))))
@@ -157,7 +159,7 @@ mod tests {
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="432" height="196"><image href="{}" width="432" height="196"/></svg>"#,
             f.to_string_lossy().replace('\\', "/")
         );
-        let img = image::load_from_memory(&png(Some(&tpl), &t, false, false, &HashMap::new()).unwrap()).unwrap();
+        let img = image::load_from_memory(&png(Some(&tpl), None, &t, false, false, &HashMap::new()).unwrap()).unwrap();
         assert_eq!(img.to_rgba8().get_pixel(200, 100)[3], 0, "local image must not be drawn");
         let _ = std::fs::remove_file(&f);
     }

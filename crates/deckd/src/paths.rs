@@ -10,6 +10,8 @@ pub struct Paths {
     pub icons: PathBuf,
     pub plugins: PathBuf,
     pub iconpacks: PathBuf,
+    /// installed own displays (.deckface), one folder each
+    pub faces: PathBuf,
     pub wallpapers: PathBuf,
     pub logs: PathBuf,
     pub run: PathBuf,
@@ -32,6 +34,7 @@ impl Paths {
             icons: data.join("icons"),
             plugins: data.join("plugins"),
             iconpacks: data.join("iconpacks"),
+            faces: data.join("faces"),
             wallpapers: data.join("wallpapers"),
             logs: data.join("logs"),
             run: data.join("run"),
@@ -42,7 +45,16 @@ impl Paths {
     }
 
     pub fn ensure(&self) -> std::io::Result<()> {
-        for d in [&self.data, &self.icons, &self.plugins, &self.iconpacks, &self.wallpapers, &self.logs, &self.run] {
+        for d in [
+            &self.data,
+            &self.icons,
+            &self.plugins,
+            &self.iconpacks,
+            &self.faces,
+            &self.wallpapers,
+            &self.logs,
+            &self.run,
+        ] {
             std::fs::create_dir_all(d)?;
         }
         Ok(())
