@@ -167,10 +167,11 @@ pub const MEDIA: [&str; 7] =
     ["Play_Pause", "Next_Track", "Prev_Track", "Stop", "Volume_Up", "Volume_Down", "Volume_Mute"];
 /// Labels are German keys: show them with `tr`.
 /// 3 is not a firmware mode: Deck Studio draws the clock and sends it as background image.
-pub const SMALL: [(i64, &str); 4] = [(0, "Statistik (CPU/RAM)"), (1, "Uhr"), (2, "Hintergrundbild"), (3, "Eigene Uhr")];
+pub const SMALL: [(i64, &str); 4] =
+    [(0, "Statistik (CPU/RAM)"), (1, "Uhr"), (2, "Hintergrundbild"), (3, "Eigene Anzeige")];
 
 /// Labels are German keys: show them with `tr`.
-pub const ACTIONS: [(&str, &str); 15] = [
+pub const ACTIONS: [(&str, &str); 16] = [
     ("", "– keine –"),
     ("hotkey", "Tastenkombination"),
     ("media", "Medien"),
@@ -186,6 +187,7 @@ pub const ACTIONS: [(&str, &str); 15] = [
     ("profile", "Profil wechseln"),
     ("brightness", "Helligkeit"),
     ("smallwindow", "Kleines Fenster"),
+    ("face", "Eigene Anzeige"),
 ];
 
 pub fn action_icon(t: &str) -> Option<&'static str> {
@@ -204,8 +206,20 @@ pub fn action_icon(t: &str) -> Option<&'static str> {
         "profile" => "layer-group",
         "brightness" => "sun",
         "plugin" => "puzzle-piece",
+        "face" => "gauge-high",
         _ => return None,
     })
+}
+
+/// Does action `a` show an own display on key `key` (the wide key: small window mode 3, a normal key:
+/// type `face`)?
+pub fn is_face(a: &Value, key: &str) -> bool {
+    if key == WIDE { s(a, "type") == "smallwindow" && a["mode"].as_i64() == Some(3) } else { s(a, "type") == "face" }
+}
+
+/// The display size (face.json `size`) that fits a key.
+pub fn face_size(key: &str) -> &'static str {
+    if key == WIDE { "wide" } else { "key" }
 }
 
 pub fn is_media(keys: &str) -> bool {

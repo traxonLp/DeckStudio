@@ -153,21 +153,25 @@ fn Key(k: String) -> impl IntoView {
     });
     let k2 = k.clone();
     let is_wide = k == WIDE;
-    // own clock (mode 3): the preview is rendered by deckd, reloaded every second or minute
+    // own display (wide key: mode 3, other keys: type face): the preview is rendered by deckd, reloaded
+    // every second or minute
+    let k_face = k.clone();
     let clock = Memo::new(move |_| {
         let v = val.get();
         let a = &v["action"];
-        (is_wide && s(a, "type") == "smallwindow" && a["mode"].as_i64() == Some(3)).then(|| {
+        model::is_face(a, &k_face).then(|| {
             let id = s(a, "face").to_string() + &a["settings"].to_string();
             let h = id.bytes().fold(5381u32, |h, b| h.wrapping_mul(33) ^ b as u32);
             (a["seconds"].as_bool().unwrap_or(false), h)
         })
     });
     let now = RwSignal::new(js_sys::Date::now() as u64 / 1000);
-    if is_wide
-        && let Ok(h) =
-            set_interval_with_handle(move || now.set(js_sys::Date::now() as u64 / 1000), Duration::from_secs(1))
-    {
+    let tick = move || {
+        if clock.get_untracked().is_some() {
+            now.set(js_sys::Date::now() as u64 / 1000);
+        }
+    };
+    if let Ok(h) = set_interval_with_handle(tick, Duration::from_secs(1)) {
         on_cleanup(move || h.clear());
     }
     // the config reaches deckd a moment after an edit (save_soon): follow design changes with a delay
@@ -185,11 +189,13 @@ fn Key(k: String) -> impl IntoView {
     });
     // swap in the next clock image only once it is decoded: a plain URL change shows an empty key meanwhile
     let clock_url = RwSignal::new(String::new());
+    let k_url = k.clone();
     Effect::new(move |_| {
         if clock.get().is_none() {
             return;
         }
-        let url = format!("/api/clock.png?page={}&t={}&s={}", st.page.get(), clock_tick.get(), clock_sig.get());
+        let url =
+            format!("/api/clock.png?page={}&key={k_url}&t={}&s={}", st.page.get(), clock_tick.get(), clock_sig.get());
         let Ok(img) = web_sys::HtmlImageElement::new() else { return };
         img.set_src(&url);
         spawn_local(async move {
@@ -251,7 +257,10 @@ fn Key(k: String) -> impl IntoView {
         let t = model::ui_type(a);
         let t = if t == "media" { "hotkey".to_string() } else { t };
         let known_plugin = t == "plugin" && st.plugin_action(s(a, "plugin")).is_some();
-        model::action_icon(&t).filter(|_| !known_plugin).map(|i| view! { <i class=format!("a fa-solid fa-{i}")></i> })
+        // an own display shows itself: no action mark on top of it
+        model::action_icon(&t)
+            .filter(|_| !known_plugin && clock.get().is_none())
+            .map(|i| view! { <i class=format!("a fa-solid fa-{i}")></i> })
     };
     let (k_sel, k_down, k_flash, k_click, k_dbl, k_drop) =
         (k.clone(), k.clone(), k.clone(), k.clone(), k.clone(), k.clone());
@@ -282,12 +291,8 @@ fn Key(k: String) -> impl IntoView {
                 drop_over.set(false);
                 let file = e.data_transfer().and_then(|d| d.files()).and_then(|f| f.get(0));
                 if let Some(f) = file {
-                    // an own display (.deckface) only fits the wide key; anything else is the key's image
+                    // an own display (.deckface) becomes the key's display; anything else is the key's image
                     if f.name().to_lowercase().ends_with(".deckface") {
-                        if k_drop != WIDE {
-                            st.toast(tr("Eine Anzeige passt nur auf die breite Taste."), true, None);
-                            return;
-                        }
                         st.pane.set(Pane::Key);
                         st.key.set(k_drop.clone());
                         crate::faces::import(st, f, false);

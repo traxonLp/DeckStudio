@@ -24,10 +24,20 @@ pub fn now() -> f64 {
 /// device as the wide key's background image (see clock.rs).
 pub const SMALL_OWN_CLOCK: i64 = 3;
 
-/// Is this the wide key's action for the own clock? Returns whether it shows seconds.
-fn own_clock(a: &Value) -> Option<bool> {
-    (a["type"] == "smallwindow" && int(&a["mode"]) == Some(SMALL_OWN_CLOCK))
-        .then(|| a["seconds"].as_bool().unwrap_or(false))
+/// Does this action show an own display on `key` (the wide key: small window mode 3, a normal key: type
+/// `face`)? Returns whether it shows seconds.
+fn face_action(a: &Value, key: (u8, u8)) -> Option<bool> {
+    let own = if key == SMALL_WINDOW {
+        a["type"] == "smallwindow" && int(&a["mode"]) == Some(SMALL_OWN_CLOCK)
+    } else {
+        a["type"] == "face"
+    };
+    own.then(|| a["seconds"].as_bool().unwrap_or(false))
+}
+
+/// The display size (face.json `size`) that fits a key.
+fn face_size(key: (u8, u8)) -> &'static str {
+    if key == SMALL_WINDOW { "wide" } else { "key" }
 }
 
 pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
@@ -457,38 +467,46 @@ impl Studio {
         D200::open(cb).map(Arc::new)
     }
 
-    /// Own clock: redraw the wide key at every full minute (or second) while the page shows it, and when
-    /// one of its data sources has something new.
+    /// Own displays: redraw their keys at every full minute (or second) while the page shows them, and
+    /// when one of their data sources has something new. Unchanged pictures are not sent (`flush_dirty`).
     fn clock_loop(self: Arc<Self>) {
         use chrono::Timelike;
-        let key = kname(SMALL_WINDOW.0, SMALL_WINDOW.1);
         let mut data_ver = self.data.version();
         loop {
             let ms = u64::from(chrono::Local::now().timestamp_subsec_millis()).min(999);
             std::thread::sleep(Duration::from_millis(1000 - ms + 20));
             let v = self.data.version();
             let new_data = std::mem::replace(&mut data_ver, v) != v;
-            let seconds = own_clock(self.page_keys(None).get(&key).map_or(&Value::Null, |k| &k["action"]));
-            let due = seconds.is_some_and(|s| s || new_data || chrono::Local::now().second() == 0);
-            if due && self.dev().is_some() {
-                self.st.lock().dirty.insert(key.clone());
+            let minute = chrono::Local::now().second() == 0;
+            let due: Vec<String> = self
+                .page_keys(None)
+                .iter()
+                .filter_map(|(k, v)| {
+                    let seconds = face_action(&v["action"], parse_kname(k)?)?;
+                    (seconds || new_data || minute).then(|| k.clone())
+                })
+                .collect();
+            if !due.is_empty() && self.dev().is_some() {
+                self.st.lock().dirty.extend(due);
                 self.flush_dirty();
             }
         }
     }
 
-    /// The own display for this wide-key action, as of now. A display that is missing or can not be
-    /// drawn falls back to the built-in clock (and is logged once, not every second).
-    fn own_clock_png(&self, a: &Value, seconds: bool) -> Option<Vec<u8>> {
-        static LAST_BAD: Mutex<String> = Mutex::new(String::new());
+    /// The own display of this action on `key`, as of now. A display that is missing, has the wrong size
+    /// or can not be drawn falls back to the built-in clock (and is logged once, not every second).
+    fn face_png(&self, a: &Value, seconds: bool, key: (u8, u8)) -> Option<Vec<u8>> {
+        static BAD: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
         let en = i18n::get() == i18n::Lang::En;
         let now = chrono::Local::now();
+        let size = face_size(key);
         let empty = Map::new();
         let values = a["settings"].as_object().unwrap_or(&empty);
         let face = match sget(a, "face") {
             "" => Ok(None),
             id => self.faces.get(id).and_then(|f| match f.size() {
-                "wide" => Ok(Some(f)),
+                s if s == size => Ok(Some(f)),
+                "wide" => Err(format!("Anzeige „{id}“ ist für die breite Taste, nicht für normale Tasten")),
                 _ => Err(format!("Anzeige „{id}“ ist für normale Tasten, nicht für die breite")),
             }),
         };
@@ -498,15 +516,19 @@ impl Studio {
             for (k, v) in settings {
                 data.insert(format!("setting.{k}"), v);
             }
-            crate::clock::png(face.map(|f| f.svg.as_str()), face.map(|f| f.dir.as_path()), &now, seconds, en, &data)
+            let (svg, dir) = (face.map(|f| f.svg.as_str()), face.map(|f| f.dir.as_path()));
+            crate::clock::png(size, svg, dir, &now, seconds, en, &data)
         };
         face.map_err(anyhow::Error::msg)
             .and_then(|f| render(f.as_deref()))
             .or_else(|e| {
                 let e = e.to_string();
-                if *LAST_BAD.lock() != e {
+                let mut bad = BAD.lock();
+                if bad.len() > 100 {
+                    bad.clear();
+                }
+                if bad.insert(e.clone()) {
                     self.log(&format!("Eigene Anzeige nicht darstellbar, zeige Standard-Uhr: {e}"));
-                    *LAST_BAD.lock() = e;
                 }
                 render(None)
             })
@@ -514,11 +536,12 @@ impl Studio {
     }
 
     /// Picture of an installed display for the selection: its preview.png, else the design with the
-    /// default settings and no data (browsing the selection fetches nothing).
-    pub fn face_preview(&self, id: &str) -> anyhow::Result<Vec<u8>> {
+    /// default settings and no data (browsing the selection fetches nothing). `id` "" is the built-in
+    /// clock in `size` (`wide` or `key`).
+    pub fn face_preview(&self, id: &str, size: &str) -> anyhow::Result<Vec<u8>> {
         let en = i18n::get() == i18n::Lang::En;
         if id.is_empty() {
-            return crate::clock::png(None, None, &chrono::Local::now(), false, en, &HashMap::new());
+            return crate::clock::png(size, None, None, &chrono::Local::now(), false, en, &HashMap::new());
         }
         let f = self.faces.get(id).map_err(anyhow::Error::msg)?;
         if let Ok(p) = std::fs::read(f.dir.join("preview.png")) {
@@ -530,7 +553,7 @@ impl Studio {
         for src in &f.sources {
             data.insert(format!("{}.@ok", src.id), json!(0));
         }
-        crate::clock::png(Some(&f.svg), Some(&f.dir), &chrono::Local::now(), false, en, &data)
+        crate::clock::png(f.size(), Some(&f.svg), Some(&f.dir), &chrono::Local::now(), false, en, &data)
     }
 
     /// The installed displays, each with `used`: how many keys show it.
@@ -544,13 +567,17 @@ impl Studio {
         Value::Array(list)
     }
 
-    /// The display of a key and the settings it sees.
-    fn key_face(&self, page_id: &str, key: &str) -> anyhow::Result<(Arc<crate::faces::Face>, Map<String, Value>)> {
-        let keys = self.page_keys(Some(page_id));
-        let a = keys.get(key).map_or(&Value::Null, |k| &k["action"]);
+    /// The display an action names and the settings it sees.
+    fn face_of(&self, a: &Value) -> anyhow::Result<(Arc<crate::faces::Face>, Map<String, Value>)> {
         let f = self.faces.get(sget(a, "face")).map_err(anyhow::Error::msg)?;
         let settings = f.settings(a["settings"].as_object().unwrap_or(&Map::new()));
         Ok((f, settings))
+    }
+
+    /// The display of a key and the settings it sees.
+    fn key_face(&self, page_id: &str, key: &str) -> anyhow::Result<(Arc<crate::faces::Face>, Map<String, Value>)> {
+        let keys = self.page_keys(Some(page_id));
+        self.face_of(keys.get(key).map_or(&Value::Null, |k| &k["action"]))
     }
 
     /// State of the data sources of a key's display (editor: one line per source).
@@ -558,6 +585,13 @@ impl Studio {
         match self.key_face(page_id, key) {
             Ok((f, settings)) => json!({"sources": self.data.status_of(&f.sources, &settings), "problems": f.problems}),
             Err(e) => json!({"sources": [], "error": e.to_string()}),
+        }
+    }
+
+    /// "Jetzt abrufen" for the display of an action (a press on its key).
+    fn refresh_face(&self, a: &Value) {
+        if let Ok((f, settings)) = self.face_of(a) {
+            self.data.refresh(&f.sources, &settings);
         }
     }
 
@@ -580,11 +614,12 @@ impl Studio {
         self.faces.export(id, a["settings"].as_object().unwrap_or(&empty))
     }
 
-    /// The own clock of a page's wide key (editor preview).
-    pub fn clock_preview(&self, page_id: &str) -> Option<Vec<u8>> {
+    /// The own display of a page's key (editor preview).
+    pub fn face_key_png(&self, page_id: &str, key: &str) -> Option<Vec<u8>> {
+        let ck = parse_kname(key)?;
         let keys = self.page_keys(Some(page_id));
-        let a = &keys.get(&kname(SMALL_WINDOW.0, SMALL_WINDOW.1))?["action"];
-        self.own_clock_png(a, own_clock(a)?)
+        let a = &keys.get(key)?["action"];
+        self.face_png(a, face_action(a, ck)?, ck)
     }
 
     fn stats_loop(self: Arc<Self>) {
@@ -656,8 +691,8 @@ impl Studio {
         if is_plugin(&a) && self.plugins().is_some() {
             (png, text) = self.plugin_visual(k, &a, png, text);
         }
-        if let Some(seconds) = own_clock(&a).filter(|_| (c, r) == SMALL_WINDOW) {
-            png = self.own_clock_png(&a, seconds);
+        if let Some(seconds) = face_action(&a, (c, r)) {
+            png = self.face_png(&a, seconds, (c, r));
         }
         KeyView { png, text, font: k.get("font").and_then(Value::as_object).cloned() }
     }
@@ -682,7 +717,7 @@ impl Studio {
                 v.text = format!("{}/{}", idx + 1, n);
             }
             if (c, r) == SMALL_WINDOW {
-                if own_clock(&a).is_some() {
+                if face_action(&a, (c, r)).is_some() {
                     small_mode = SMALL_BACKGROUND;
                 } else if a["type"] == "smallwindow" {
                     small_mode = int(&a["mode"]).unwrap_or(SMALL_CLOCK);
@@ -970,7 +1005,10 @@ impl Studio {
                         std::thread::sleep(Duration::from_secs_f64(delay.clamp(0.0, 60.0)));
                     }
                 }
-                "smallwindow" if own_clock(a).is_none() => {
+                // pressing a key with an own display fetches its data now
+                "face" => self.refresh_face(a),
+                "smallwindow" if int(&a["mode"]) == Some(SMALL_OWN_CLOCK) => self.refresh_face(a),
+                "smallwindow" => {
                     // pressing the small window toggles clock <-> stats (not persisted)
                     if let Some(d) = self.dev() {
                         let m = if d.small().mode == SMALL_CLOCK { SMALL_STATS } else { SMALL_CLOCK };
@@ -1320,6 +1358,18 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_display_actions() {
+        let wide = json!({"type": "smallwindow", "mode": 3, "seconds": true});
+        let face = json!({"type": "face", "face": "x"});
+        assert_eq!(face_action(&wide, SMALL_WINDOW), Some(true));
+        assert_eq!(face_action(&wide, (0, 0)), None, "small window modes mean nothing on a normal key");
+        assert_eq!(face_action(&face, (0, 0)), Some(false));
+        assert_eq!(face_action(&face, SMALL_WINDOW), None);
+        assert_eq!(face_action(&json!({"type": "smallwindow", "mode": 1}), SMALL_WINDOW), None);
+        assert_eq!((face_size(SMALL_WINDOW), face_size((1, 1))), ("wide", "key"));
+    }
 
     #[test]
     fn inline_designs_become_displays() {

@@ -29,7 +29,13 @@ pub const FORMAT: u64 = 1;
 const MAX_SVG: u64 = 256 * 1024;
 const MAX_UNPACKED: u64 = 5 * 1024 * 1024;
 const MAX_FILES: usize = 500;
-const SETTING_TYPES: [&str; 5] = ["text", "number", "select", "color", "file"];
+const SETTING_TYPES: [&str; 6] = ["text", "number", "select", "color", "file", "secret"];
+
+/// Settings only the user fills in: a path on this computer, a token. No default from the file, never
+/// exported.
+fn personal(def: &Value) -> bool {
+    matches!(def["type"].as_str(), Some("file" | "secret"))
+}
 
 /// An installed display, checked.
 #[derive(Debug)]
@@ -55,15 +61,15 @@ pub fn valid_id(s: &str) -> bool {
 /// Check face.json. Fatal problems are `Err`; the rest is returned with the sources that work.
 fn check(meta: &Value) -> Result<(Vec<SourceDef>, Vec<String>), String> {
     if !meta.is_object() {
-        return Err("face.json: kein JSON-Objekt".into());
+        return Err(i18n::tr("face.json: kein JSON-Objekt").into());
     }
     let format = meta["format"].as_u64().unwrap_or(FORMAT);
     if format > FORMAT {
-        return Err(format!("braucht ein neueres Deck Studio (Format {format})"));
+        return Err(i18n::trf!("braucht ein neueres Deck Studio (Format {})", format));
     }
     match meta["size"].as_str().unwrap_or("wide") {
         "wide" | "key" => {}
-        s => return Err(format!("unbekannte Größe „{s}“")),
+        s => return Err(i18n::trf!("unbekannte Größe „{}“", s)),
     }
     let mut problems = Vec::new();
     let mut types = HashMap::new();
@@ -71,13 +77,13 @@ fn check(meta: &Value) -> Result<(Vec<SourceDef>, Vec<String>), String> {
         let id = s["id"].as_str().unwrap_or("");
         let ty = s["type"].as_str().unwrap_or("text");
         if !datasrc::is_name(id) {
-            problems.push(format!("Einstellung „{id}“: ungültige ID"));
+            problems.push(i18n::trf!("Einstellung „{}“: ungültige ID", id));
         } else if !SETTING_TYPES.contains(&ty) {
-            problems.push(format!("Einstellung „{id}“: unbekannter Typ „{ty}“"));
+            problems.push(i18n::trf!("Einstellung „{}“: unbekannter Typ „{}“", id, ty));
         } else if ty == "select" && !s["options"].as_array().is_some_and(|o| !o.is_empty()) {
-            problems.push(format!("Einstellung „{id}“: select braucht options"));
+            problems.push(i18n::trf!("Einstellung „{}“: select braucht options", id));
         } else if types.insert(id, ty).is_some() {
-            problems.push(format!("Einstellung „{id}“ doppelt"));
+            problems.push(i18n::trf!("Einstellung „{}“ doppelt", id));
         }
     }
     let (sources, bad) = datasrc::parse_sources(&meta["sources"]);
@@ -87,7 +93,7 @@ fn check(meta: &Value) -> Result<(Vec<SourceDef>, Vec<String>), String> {
         .into_iter()
         .filter(|s| match s.file_setting() {
             Some(name) if types.get(name) != Some(&"file") => {
-                problems.push(format!("{}: path muss eine Einstellung vom Typ file sein", s.id));
+                problems.push(i18n::trf!("{}: path muss eine Einstellung vom Typ file sein", s.id));
                 false
             }
             _ => true,
@@ -138,12 +144,12 @@ impl Face {
     }
 
     /// The settings as the design and the sources see them: the defaults from face.json, overwritten by
-    /// the values of the key. A `file` setting never takes a default from the file.
+    /// the values of the key. A `file` or `secret` setting never takes a default from the file.
     pub fn settings(&self, values: &Map<String, Value>) -> Map<String, Value> {
         let mut out = Map::new();
         for d in self.setting_defs() {
             if let (Some(id), Some(v)) = (d["id"].as_str(), d.get("default"))
-                && d["type"] != "file"
+                && !personal(d)
                 && !v.is_null()
             {
                 out.insert(id.to_string(), v.clone());
@@ -255,7 +261,7 @@ impl Faces {
             let id = format!("custom-{}", &hex(&sha2::Sha256::digest(data))[..10]);
             let stem = Path::new(name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             let name = if stem.trim().is_empty() { i18n::tr("Eigenes Design").to_string() } else { stem };
-            let meta = json!({"format": FORMAT, "id": id, "name": name});
+            let meta = json!({"format": FORMAT, "id": id, "name": name, "size": svg_size(data)});
             (vec![("face.svg".to_string(), data.to_vec())], meta)
         } else {
             anyhow::bail!(i18n::tr("Das ist weder eine .deckface- noch eine SVG-Datei."));
@@ -321,7 +327,7 @@ impl Faces {
     }
 
     /// The display as a `.deckface` to pass on, with `values` (the settings of a key) as the new
-    /// defaults. `file` settings are left out: they are paths on this computer.
+    /// defaults. `file` and `secret` settings are left out: paths on this computer, tokens.
     pub fn export(&self, id: &str, values: &Map<String, Value>) -> anyhow::Result<Vec<u8>> {
         let face = self.get(id).map_err(anyhow::Error::msg)?;
         let mut meta = face.meta.clone();
@@ -331,7 +337,7 @@ impl Faces {
         meta["id"] = json!(face.id);
         if let Some(defs) = meta["settings"].as_array_mut() {
             for d in defs {
-                if d["type"] == "file" {
+                if personal(d) {
                     if let Some(o) = d.as_object_mut() {
                         o.remove("default");
                     }
@@ -416,22 +422,27 @@ impl Faces {
 }
 
 /// An empty `.deckface` to start a display from: the fields of face.json, an SVG with only a comment. On
-/// purpose no design.
-pub fn skeleton() -> anyhow::Result<Vec<u8>> {
+/// purpose no design. `size`: `wide` or `key`.
+pub fn skeleton(size: &str) -> anyhow::Result<Vec<u8>> {
+    let key = size == "key";
     let meta = json!({
         "format": FORMAT,
         "id": "meine-anzeige",
         "name": "Meine Anzeige",
         "author": "",
         "version": "1.0.0",
-        "size": "wide",
+        "size": if key { "key" } else { "wide" },
         "settings": [],
         "sources": [],
     });
-    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"432\" height=\"196\" viewBox=\"0 0 432 196\">
-                 <!-- Design for the wide key, 432 x 196. Placeholders, settings and sources: WATCHFACES.md -->
+    let (w, h) = crate::clock::dims(size);
+    let what = if key { "a normal key" } else { "the wide key" };
+    let svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\" viewBox=\"0 0 {w} {h}\">
+  <!-- Design for {what}, {w} x {h}. Placeholders, settings and sources: WATCHFACES.md -->
 </svg>
-";
+"
+    );
     let mut buf = Cursor::new(Vec::new());
     let mut z = zip::ZipWriter::new(&mut buf);
     let o = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
@@ -441,6 +452,14 @@ pub fn skeleton() -> anyhow::Result<Vec<u8>> {
     z.write_all(svg.as_bytes())?;
     z.finish()?;
     Ok(buf.into_inner())
+}
+
+/// The display size of a single SVG: `key` when it is square, else `wide`.
+fn svg_size(data: &[u8]) -> &'static str {
+    match resvg::usvg::Tree::from_data(data, &resvg::usvg::Options::default()) {
+        Ok(t) if (t.size().width() - t.size().height()).abs() < 1.0 => "key",
+        _ => "wide",
+    }
 }
 
 fn looks_like_svg(data: &[u8]) -> bool {
@@ -519,7 +538,7 @@ fn test_render(face: &Face) -> anyhow::Result<()> {
     for (k, v) in face.settings(&Map::new()) {
         data.insert(format!("setting.{k}"), v);
     }
-    let (w, h) = if face.size() == "key" { (196, 196) } else { (crate::clock::W, crate::clock::H) };
+    let (w, h) = crate::clock::dims(face.size());
     let svg = crate::clock::fill(&face.svg, &chrono::Local::now(), false, false, &data);
     crate::images::render_svg_sandboxed(svg.as_bytes(), w, h, Some(&face.dir))
         .map(|_| ())
@@ -555,7 +574,8 @@ mod tests {
             "format": 1, "id": "poe-currency", "name": "PoE", "version": version,
             "settings": [
                 {"id": "league", "type": "text", "default": "Covens"},
-                {"id": "log", "type": "file", "default": "C:/secret.json"}
+                {"id": "log", "type": "file", "default": "C:/secret.json"},
+                {"id": "token", "type": "secret", "default": "from-the-file"}
             ],
             "sources": [{"id": "poe", "type": "http-json",
                 "url": "https://poe.ninja/poe1/api?league={setting.league}", "fields": {"divine": "lines[0].v"}}]
@@ -594,6 +614,7 @@ mod tests {
         let s = f.settings(&Map::new());
         assert_eq!(s["league"], "Covens");
         assert!(s.get("log").is_none(), "a file setting never takes a default from the file");
+        assert!(s.get("token").is_none(), "nor a secret");
         let s = f.settings(&json!({"league": "Settlers"}).as_object().unwrap().clone());
         assert_eq!(s["league"], "Settlers");
 
@@ -606,12 +627,14 @@ mod tests {
         assert!(!root.join("poe-currency/assets").exists(), "replaced as a whole");
 
         // export: the key's values become the defaults, file paths stay here
-        let vals = json!({"league": "Settlers", "log": "C:/me/x.json"}).as_object().unwrap().clone();
+        let vals =
+            json!({"league": "Settlers", "log": "C:/me/x.json", "token": "hunter2"}).as_object().unwrap().clone();
         let out = faces.export("poe-currency", &vals).unwrap();
         let files = unzip(&out).unwrap();
         let meta: Value = serde_json::from_slice(&files.iter().find(|f| f.0 == "face.json").unwrap().1).unwrap();
         assert_eq!(meta["settings"][0]["default"], "Settlers");
         assert!(meta["settings"][1].get("default").is_none());
+        assert!(meta["settings"][2].get("default").is_none());
         assert!(!String::from_utf8_lossy(&out).contains("C:/me"));
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -666,9 +689,17 @@ mod tests {
     fn skeleton_imports_and_delete() {
         let root = tmp("skeleton");
         let faces = Faces::new(root.clone());
-        let Import::Done(id) = faces.import(&skeleton().unwrap(), "", false).unwrap() else { panic!() };
+        let Import::Done(id) = faces.import(&skeleton("key").unwrap(), "", false).unwrap() else { panic!() };
         assert_eq!(id, "meine-anzeige");
+        assert_eq!(faces.get(&id).unwrap().size(), "key");
+        assert!(faces.get(&id).unwrap().svg.contains("width=\"196\" height=\"196\""));
+        let Import::Done(_) = faces.import(&skeleton("wide").unwrap(), "", true).unwrap() else { panic!() };
+        assert_eq!(faces.get(&id).unwrap().size(), "wide");
         assert!(faces.get(&id).unwrap().sources.is_empty());
+        let square = r#"<svg xmlns="http://www.w3.org/2000/svg" width="196" height="196"><text>{HH}</text></svg>"#;
+        let Import::Done(sq) = faces.import(square.as_bytes(), "q.svg", false).unwrap() else { panic!() };
+        assert_eq!(faces.get(&sq).unwrap().size(), "key", "a square SVG is a display for normal keys");
+        faces.delete(&sq).unwrap();
         assert!(faces.dir(&id).is_some());
         faces.delete(&id).unwrap();
         assert!(faces.get(&id).is_err() && faces.dir(&id).is_none());

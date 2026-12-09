@@ -112,8 +112,11 @@ pub fn lookup(v: &Value, path: &str) -> Option<Value> {
 }
 
 // ---------------------------------------------------------------------------------------------------------
-// Formatting: `{x|1}` one decimal, `{x|k}` 1.2k / 3.4M / 5.6B, `{x|%}` times 100 with "%", anything else is
-// the text shown while there is no value (default "–", `{x|}` shows nothing). Parts can be combined: `{x|k|1|n/a}`.
+// Formatting: `{x|1}` one decimal, `{x|k}` 1.2k / 3.4M / 5.6B, `{x|%}` times 100 with "%", `{x|.}` decimal
+// point also in German (for SVG attributes). A choice by value instead of the number: `{x|sign:POS,NEG,ZERO}`,
+// `{x|gt:N:A,B}` (A if x > N, else B), `{x|lt:N:A,B}`. `{x|path:WxH}`: a list of numbers as an SVG path in a
+// W x H box. Anything else is the text shown while there is no value (default "–", or nothing for choices and
+// paths; `{x|}` shows nothing). Parts can be combined: `{x|k|1|n/a}`.
 
 fn compact(n: f64) -> (f64, &'static str) {
     let a = n.abs();
@@ -128,28 +131,120 @@ fn compact(n: f64) -> (f64, &'static str) {
     }
 }
 
+/// A choice by value (`sign:`, `gt:`, `lt:`).
+enum Pick {
+    Sign(Vec<String>),
+    Gt(f64, String, String),
+    Lt(f64, String, String),
+}
+
+fn parse_pick(p: &str) -> Option<Pick> {
+    if let Some(r) = p.strip_prefix("sign:") {
+        return Some(Pick::Sign(r.split(',').map(str::to_string).collect()));
+    }
+    let (gt, r) = match p.strip_prefix("gt:") {
+        Some(r) => (true, r),
+        None => (false, p.strip_prefix("lt:")?),
+    };
+    let (n, opts) = r.split_once(':')?;
+    let n: f64 = n.trim().parse().ok().filter(|n: &f64| n.is_finite())?;
+    let (a, b) = opts.split_once(',').unwrap_or((opts, ""));
+    let (a, b) = (a.to_string(), b.to_string());
+    Some(if gt { Pick::Gt(n, a, b) } else { Pick::Lt(n, a, b) })
+}
+
+impl Pick {
+    fn choose(&self, n: f64) -> String {
+        let o = |v: &[String], i: usize| v.get(i).cloned().unwrap_or_default();
+        match self {
+            Pick::Sign(v) if n > 0.0 => o(v, 0),
+            Pick::Sign(v) if n < 0.0 => o(v, 1),
+            Pick::Sign(v) => v.get(2).cloned().unwrap_or_else(|| o(v, 0)),
+            Pick::Gt(t, a, b) => if n > *t { a } else { b }.clone(),
+            Pick::Lt(t, a, b) => if n < *t { a } else { b }.clone(),
+        }
+    }
+}
+
+/// Short number for SVG attributes: decimal point, at most one decimal.
+fn coord(f: f64) -> String {
+    let s = format!("{:.1}", f);
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" { "0".into() } else { s.into() }
+}
+
+/// A list of numbers as an SVG path (`d`) in a w x h box: first value on the left, largest value at the top.
+/// `null`s leave a gap in x, not in the line.
+fn spark_path(v: &Value, w: f64, h: f64) -> Option<String> {
+    let a = v.as_array()?;
+    let pts: Vec<(usize, f64)> = a
+        .iter()
+        .enumerate()
+        .filter_map(|(i, x)| Some((i, x.as_f64().or_else(|| x.as_str()?.trim().parse().ok())?)))
+        .filter(|(_, x)| x.is_finite())
+        .collect();
+    let (lo, hi) = pts.iter().fold((f64::MAX, f64::MIN), |(lo, hi), (_, y)| (lo.min(*y), hi.max(*y)));
+    let span = hi - lo;
+    let y = |v: f64| if span > 0.0 { h - (v - lo) / span * h } else { h / 2.0 };
+    match pts.as_slice() {
+        [] => None,
+        [(_, one)] => Some(format!("M0,{y} L{w},{y}", y = coord(y(*one)), w = coord(w))),
+        _ => {
+            let last = (a.len() - 1).max(1) as f64;
+            let d: Vec<String> = pts
+                .iter()
+                .enumerate()
+                .map(|(n, (i, v))| {
+                    format!("{}{},{}", if n == 0 { "M" } else { "L" }, coord(*i as f64 / last * w), coord(y(*v)))
+                })
+                .collect();
+            Some(d.join(" "))
+        }
+    }
+}
+
 /// `v` as text for the SVG (not yet escaped). `spec` is what follows the name, `|` included (`"|k|1"`, or ""
 /// for none).
 pub fn format(v: Option<&Value>, spec: &str, decimal_comma: bool) -> String {
-    let (mut dec, mut k, mut pct, mut fallback) = (None, false, false, None);
+    let (mut dec, mut k, mut pct, mut point, mut fallback, mut pick, mut path) =
+        (None, false, false, false, None, None, None);
     for part in spec.split('|').skip(1) {
         match part {
             "k" => k = true,
             "%" => pct = true,
+            "." => point = true,
             p if !p.is_empty() && p.len() <= 2 && p.bytes().all(|b| b.is_ascii_digit()) => dec = p.parse().ok(),
-            p => fallback = Some(p),
+            p => {
+                let wh = p.strip_prefix("path:").and_then(|r| r.split_once('x'));
+                if let Some((w, h)) =
+                    wh.and_then(|(w, h)| Some((w.trim().parse::<f64>().ok()?, h.trim().parse::<f64>().ok()?)))
+                {
+                    path = Some((w, h));
+                } else if let Some(pk) = parse_pick(p) {
+                    pick = Some(pk);
+                } else {
+                    fallback = Some(p);
+                }
+            }
         }
     }
-    let numeric = dec.is_some() || k || pct;
+    let shaped = pick.is_some() || path.is_some();
+    let numeric = dec.is_some() || k || pct || pick.is_some();
     let v = match v {
-        None | Some(Value::Null) => return fallback.unwrap_or("–").to_string(),
+        None | Some(Value::Null) => return fallback.unwrap_or(if shaped { "" } else { "–" }).to_string(),
         Some(v) => v,
     };
+    if let Some((w, h)) = path {
+        return spark_path(v, w, h).unwrap_or_else(|| fallback.unwrap_or("").to_string());
+    }
     let num = match v {
         Value::Number(n) => n.as_f64(),
         Value::String(s) if numeric => s.trim().parse::<f64>().ok(),
         _ => None,
     };
+    if let Some(pk) = &pick {
+        return num.map_or_else(|| fallback.unwrap_or("").to_string(), |n| pk.choose(n));
+    }
     let Some(mut n) = num else {
         return match v {
             Value::String(s) => s.clone(),
@@ -176,7 +271,7 @@ pub fn format(v: Option<&Value>, spec: &str, decimal_comma: bool) -> String {
             _ => format!("{}", (n * 1e6).round() / 1e6),
         },
     };
-    if decimal_comma {
+    if decimal_comma && !point {
         s = s.replace('.', ",");
     }
     s + suffix + if pct { "%" } else { "" }
@@ -238,7 +333,16 @@ pub struct SourceDef {
     every: u64,
     /// placeholder name -> field path
     fields: Vec<(String, String)>,
+    /// http-*: request headers, values with `{setting.…}` placeholders not yet filled in
+    headers: Vec<(String, String)>,
 }
+
+/// Request headers, name and value.
+type Headers = Vec<(String, String)>;
+
+/// Headers a display may not set: they belong to the connection or would carry this computer's data.
+const BLOCKED_HEADERS: [&str; 7] =
+    ["host", "cookie", "content-length", "connection", "transfer-encoding", "user-agent", "proxy-authorization"];
 
 pub fn is_name(s: &str) -> bool {
     !s.is_empty() && s.len() <= 40 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
@@ -249,13 +353,13 @@ impl SourceDef {
     pub fn parse(v: &Value) -> Result<SourceDef, String> {
         let id = v["id"].as_str().unwrap_or("").to_string();
         if !is_name(&id) || id == "setting" {
-            return Err(format!("Ungültige Quellen-ID „{id}“"));
+            return Err(i18n::trf!("Ungültige Quellen-ID „{}“", id));
         }
         let ty = v["type"].as_str().unwrap_or("http-json");
-        let kind = Kind::parse(ty).ok_or_else(|| format!("{id}: unbekannter Typ „{ty}“"))?;
+        let kind = Kind::parse(ty).ok_or_else(|| i18n::trf!("{}: unbekannter Typ „{}“", id, ty))?;
         let target = v[if kind.is_file() { "path" } else { "url" }].as_str().unwrap_or("").trim().to_string();
         if target.is_empty() {
-            return Err(format!("{id}: {} fehlt", if kind.is_file() { "path" } else { "url" }));
+            return Err(i18n::trf!("{}: {} fehlt", id, if kind.is_file() { "path" } else { "url" }));
         }
         let every = v["every"].as_u64().unwrap_or(if kind.is_file() { FILE_EVERY } else { DEFAULT_EVERY });
         let every = if kind.is_file() { every.max(1) } else { every.max(MIN_EVERY) };
@@ -263,11 +367,29 @@ impl SourceDef {
         for (name, path) in v["fields"].as_object().into_iter().flatten() {
             let path = path.as_str().unwrap_or("");
             if !is_name(name) || name.starts_with('@') || parse_path(path).is_none() {
-                return Err(format!("{id}: ungültiges Feld „{name}“"));
+                return Err(i18n::trf!("{}: ungültiges Feld „{}“", id, name));
             }
             fields.push((name.clone(), path.to_string()));
         }
-        Ok(SourceDef { id, kind, target, every, fields })
+        let mut headers = Vec::new();
+        if let Some(h) = v.get("headers").filter(|h| !h.is_null()) {
+            let h = h.as_object().ok_or_else(|| i18n::trf!("{}: headers muss ein Objekt sein", id))?;
+            if kind.is_file() && !h.is_empty() {
+                return Err(i18n::trf!("{}: headers gibt es nur bei http-*", id));
+            }
+            for (name, val) in h {
+                let ok = !name.is_empty()
+                    && name.len() <= 64
+                    && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    && !BLOCKED_HEADERS.contains(&name.to_ascii_lowercase().as_str());
+                let val = val.as_str().filter(|v| v.len() <= 2000);
+                match val {
+                    Some(val) if ok => headers.push((name.clone(), val.to_string())),
+                    _ => return Err(i18n::trf!("{}: Header „{}“ nicht erlaubt", id, name)),
+                }
+            }
+        }
+        Ok(SourceDef { id, kind, target, every, fields, headers })
     }
 
     /// For `file-*`: the setting that holds the path (`{setting.x}` -> `x`).
@@ -284,13 +406,7 @@ impl SourceDef {
 
     /// The URL or path with the settings filled in.
     fn resolve(&self, settings: &Map<String, Value>) -> Result<String, String> {
-        let setting = |name: &str| -> Result<String, String> {
-            match settings.get(name) {
-                Some(Value::String(s)) => Ok(s.clone()),
-                Some(Value::Null) | None => Err(format!("Einstellung „{name}“ ist leer")),
-                Some(v) => Ok(v.to_string()),
-            }
-        };
+        let setting = |name: &str| setting_text(settings, name);
         if self.kind.is_file() {
             // the whole path must be one setting: a display can not pick files on its own
             let name = self
@@ -298,37 +414,95 @@ impl SourceDef {
                 .strip_prefix("{setting.")
                 .and_then(|r| r.strip_suffix('}'))
                 .filter(|n| is_name(n))
-                .ok_or_else(|| format!("{}: path muss genau {{setting.…}} sein", self.id))?;
+                .ok_or_else(|| i18n::trf!("{}: path muss genau {setting.…} sein", self.id))?;
             let p = setting(name)?;
             if p.trim().is_empty() {
-                return Err(format!("Einstellung „{name}“ ist leer"));
+                return Err(i18n::trf!("Einstellung „{}“ ist leer", name));
             }
             if !std::path::Path::new(&p).is_absolute() {
-                return Err(format!("{}: Pfad muss absolut sein", self.id));
+                return Err(i18n::trf!("{}: Pfad muss absolut sein", self.id));
             }
             return Ok(p);
         }
-        static RE: OnceLock<regex::Regex> = OnceLock::new();
-        let re = RE.get_or_init(|| regex::Regex::new(r"\{setting\.([A-Za-z0-9_-]+)\}").expect("regex"));
-        let mut err = None;
-        let url = re.replace_all(&self.target, |c: &regex::Captures| match setting(&c[1]) {
-            Ok(v) => percent_encoding::utf8_percent_encode(&v, percent_encoding::NON_ALPHANUMERIC).to_string(),
-            Err(e) => {
-                err.get_or_insert(e);
-                String::new()
-            }
-        });
-        if let Some(e) = err {
-            return Err(e);
-        }
+        let url = fill_settings(&self.target, settings, true)?;
         if url.contains('{') || url.contains('}') {
-            return Err(format!("{}: in URLs sind nur {{setting.…}}-Platzhalter erlaubt", self.id));
+            return Err(i18n::trf!("{}: in URLs sind nur {setting.…}-Platzhalter erlaubt", self.id));
         }
-        let u = url::Url::parse(&url).map_err(|e| format!("{}: URL ungültig ({e})", self.id))?;
+        let u = url::Url::parse(&url).map_err(|e| i18n::trf!("{}: URL ungültig ({})", self.id, e))?;
         if !matches!(u.scheme(), "http" | "https") {
-            return Err(format!("{}: nur http(s)-URLs", self.id));
+            return Err(i18n::trf!("{}: nur http(s)-URLs", self.id));
         }
-        Ok(url.into_owned())
+        Ok(url)
+    }
+
+    /// The headers with the settings filled in.
+    fn resolve_headers(&self, settings: &Map<String, Value>) -> Result<Vec<(String, String)>, String> {
+        self.headers
+            .iter()
+            .map(|(n, v)| {
+                let v = fill_settings(v, settings, false)?;
+                if v.contains(['{', '}']) {
+                    return Err(i18n::trf!("{}: in Headern sind nur {setting.…}-Platzhalter erlaubt", self.id));
+                }
+                if v.contains(['\r', '\n']) {
+                    return Err(i18n::trf!("{}: Header „{}“ enthält einen Zeilenumbruch", self.id, n));
+                }
+                Ok((n.clone(), v))
+            })
+            .collect()
+    }
+
+    /// URL or path, headers, and the cache key: sources that would fetch the same thing share one entry.
+    fn resolve_all(&self, settings: &Map<String, Value>) -> Result<(String, Headers, String), String> {
+        let target = self.resolve(settings)?;
+        let headers = self.resolve_headers(settings)?;
+        let key = if headers.is_empty() {
+            format!("{:?}|{target}", self.kind)
+        } else {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            headers.hash(&mut h);
+            format!("{:?}|{target}|{:016x}", self.kind, h.finish())
+        };
+        Ok((target, headers, key))
+    }
+}
+
+fn setting_text(settings: &Map<String, Value>, name: &str) -> Result<String, String> {
+    match settings.get(name) {
+        Some(Value::String(s)) => Ok(s.clone()),
+        Some(Value::Null) | None => Err(i18n::trf!("Einstellung „{}“ ist leer", name)),
+        Some(v) => Ok(v.to_string()),
+    }
+}
+
+/// `{setting.x}` in `text` replaced by the values (percent-encoded for URLs).
+fn fill_settings(text: &str, settings: &Map<String, Value>, encode: bool) -> Result<String, String> {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| regex::Regex::new(r"\{setting\.([A-Za-z0-9_-]+)\}").expect("regex"));
+    let mut err = None;
+    let out = re.replace_all(text, |c: &regex::Captures| match setting_text(settings, &c[1]) {
+        Ok(v) if encode => percent_encoding::utf8_percent_encode(&v, percent_encoding::NON_ALPHANUMERIC).to_string(),
+        Ok(v) => v,
+        Err(e) => {
+            err.get_or_insert(e);
+            String::new()
+        }
+    });
+    match err {
+        Some(e) => Err(e),
+        None => Ok(out.into_owned()),
+    }
+}
+
+/// A URL without query, user and password, for logs and the editor (a key or token may be in there).
+fn redact(target: &str) -> String {
+    match url::Url::parse(target) {
+        Ok(u) if u.has_host() => {
+            let port = u.port().map(|p| format!(":{p}")).unwrap_or_default();
+            format!("{}://{}{port}{}", u.scheme(), u.host_str().unwrap_or(""), u.path())
+        }
+        _ => target.to_string(),
     }
 }
 
@@ -338,7 +512,7 @@ pub fn parse_sources(v: &Value) -> (Vec<SourceDef>, Vec<String>) {
     let mut bad = Vec::new();
     for s in v.as_array().into_iter().flatten() {
         match SourceDef::parse(s) {
-            Ok(d) if ok.iter().any(|o: &SourceDef| o.id == d.id) => bad.push(format!("Quelle „{}“ doppelt", d.id)),
+            Ok(d) if ok.iter().any(|o: &SourceDef| o.id == d.id) => bad.push(i18n::trf!("Quelle „{}“ doppelt", d.id)),
             Ok(d) => ok.push(d),
             Err(e) => bad.push(e),
         }
@@ -352,6 +526,7 @@ pub fn parse_sources(v: &Value) -> (Vec<SourceDef>, Vec<String>) {
 struct Entry {
     kind: Kind,
     target: String,
+    headers: Vec<(String, String)>,
     every: u64,
     data: Option<Value>,
     /// when `data` was fetched
@@ -387,7 +562,7 @@ fn read_limited(r: impl Read) -> Result<Vec<u8>, String> {
     let mut buf = Vec::new();
     r.take(MAX_BODY + 1).read_to_end(&mut buf).map_err(|e| e.to_string())?;
     if buf.len() as u64 > MAX_BODY {
-        return Err("Antwort größer als 2 MB".into());
+        return Err(i18n::tr("Antwort größer als 2 MB").into());
     }
     Ok(buf)
 }
@@ -395,7 +570,7 @@ fn read_limited(r: impl Read) -> Result<Vec<u8>, String> {
 fn decode(kind: Kind, body: &[u8]) -> Result<Value, String> {
     if kind.is_json() {
         let body = body.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(body);
-        serde_json::from_slice(body).map_err(|e| format!("kein JSON ({e})"))
+        serde_json::from_slice(body).map_err(|e| i18n::trf!("kein JSON ({})", e))
     } else {
         let t = String::from_utf8_lossy(body);
         let t = t.trim_start_matches('\u{feff}').trim();
@@ -404,18 +579,31 @@ fn decode(kind: Kind, body: &[u8]) -> Result<Value, String> {
 }
 
 /// Ok(None): file unchanged since `mtime`.
-fn fetch(kind: Kind, target: &str, mtime: Option<SystemTime>) -> Result<Option<(Value, Option<SystemTime>)>, String> {
+fn fetch(
+    kind: Kind,
+    target: &str,
+    headers: &[(String, String)],
+    mtime: Option<SystemTime>,
+) -> Result<Option<(Value, Option<SystemTime>)>, String> {
     if kind.is_file() {
-        let meta = std::fs::metadata(target).map_err(|e| format!("Datei nicht lesbar ({e})"))?;
+        let meta = std::fs::metadata(target).map_err(|e| i18n::trf!("Datei nicht lesbar ({})", e))?;
         let m = meta.modified().ok();
         if m.is_some() && m == mtime {
             return Ok(None);
         }
-        let f = std::fs::File::open(target).map_err(|e| format!("Datei nicht lesbar ({e})"))?;
+        let f = std::fs::File::open(target).map_err(|e| i18n::trf!("Datei nicht lesbar ({})", e))?;
         return Ok(Some((decode(kind, &read_limited(f)?)?, m)));
     }
-    let r = client().get(target).send().map_err(|e| {
-        if e.is_timeout() { "Zeitüberschreitung".to_string() } else { format!("nicht erreichbar ({e})") }
+    let mut req = client().get(target);
+    for (n, v) in headers {
+        req = req.header(n.as_str(), v.as_str());
+    }
+    let r = req.send().map_err(|e| {
+        if e.is_timeout() {
+            i18n::tr("Zeitüberschreitung").to_string()
+        } else {
+            i18n::trf!("nicht erreichbar ({})", e.without_url())
+        }
     })?;
     if !r.status().is_success() {
         return Err(format!("HTTP {}", r.status().as_u16()));
@@ -465,10 +653,12 @@ impl Hub {
     }
 
     fn fetch_key(&self, key: &str) {
-        let Some((kind, target, mtime)) = self.map.lock().get(key).map(|e| (e.kind, e.target.clone(), e.mtime)) else {
+        let Some((kind, target, headers, mtime)) =
+            self.map.lock().get(key).map(|e| (e.kind, e.target.clone(), e.headers.clone(), e.mtime))
+        else {
             return;
         };
-        let res = fetch(kind, &target, mtime);
+        let res = fetch(kind, &target, &headers, mtime);
         let mut m = self.map.lock();
         let Some(e) = m.get_mut(key) else { return };
         e.busy = false;
@@ -493,7 +683,7 @@ impl Hub {
                 let wait = e.every * (1u64 << e.fails.min(3));
                 e.next = Instant::now() + Duration::from_secs(wait);
                 if e.error.as_deref() != Some(&err) {
-                    tracing::warn!("data source {target}: {err}");
+                    tracing::warn!("data source {}: {err}", redact(&target));
                     e.error = Some(err);
                     true
                 } else {
@@ -513,7 +703,7 @@ impl Hub {
         let now = Instant::now();
         let mut m = self.map.lock();
         for d in defs {
-            let target = match d.resolve(settings) {
+            let (target, headers, key) = match d.resolve_all(settings) {
                 Ok(t) => t,
                 Err(e) => {
                     out.insert(format!("{}.@ok", d.id), json!(0));
@@ -521,10 +711,10 @@ impl Hub {
                     continue;
                 }
             };
-            let key = format!("{:?}|{target}", d.kind);
             let e = m.entry(key).or_insert_with(|| Entry {
                 kind: d.kind,
                 target,
+                headers,
                 every: d.every,
                 data: None,
                 at: None,
@@ -563,7 +753,7 @@ impl Hub {
         defs.iter()
             .map(|d| {
                 let base = json!({"id": d.id, "host": d.host(), "file": d.kind.is_file()});
-                let e = d.resolve(settings).map(|t| m.get(&format!("{:?}|{t}", d.kind)));
+                let e = d.resolve_all(settings).map(|(_, _, key)| m.get(&key));
                 let mut v = base;
                 match e {
                     Err(err) => v["error"] = json!(err),
@@ -585,7 +775,7 @@ impl Hub {
         let now = Instant::now();
         let mut m = self.map.lock();
         for d in defs {
-            if let Some(e) = d.resolve(settings).ok().and_then(|t| m.get_mut(&format!("{:?}|{t}", d.kind))) {
+            if let Some(e) = d.resolve_all(settings).ok().and_then(|(_, _, key)| m.get_mut(&key)) {
                 e.next = now;
                 e.fails = 0;
                 e.wanted = now;
@@ -601,7 +791,7 @@ impl Hub {
             .values()
             .map(|e| {
                 json!({
-                    "target": e.target,
+                    "target": redact(&e.target),
                     "ok": e.data.is_some() && e.error.is_none(),
                     "age": e.at.map(age_minutes),
                     "error": e.error,
@@ -683,6 +873,58 @@ mod tests {
         assert_eq!(SourceDef::parse(&json!({"id": "a", "url": "https://x", "every": 5})).unwrap().every, MIN_EVERY);
         let (ok, bad) = parse_sources(&json!([{"id": "a", "url": "https://x"}, {"id": "a", "url": "https://y"}]));
         assert_eq!((ok.len(), bad.len()), (1, 1));
+    }
+
+    #[test]
+    fn choices_paths_and_points() {
+        let f = |v: Value, spec: &str| format(Some(&v), spec, true);
+        assert_eq!(f(json!(2.5), "|sign:a,b"), "a");
+        assert_eq!(f(json!(-1), "|sign:a,b"), "b");
+        assert_eq!(f(json!(0), "|sign:a,b"), "a");
+        assert_eq!(f(json!(0), "|sign:a,b,c"), "c");
+        assert_eq!(f(json!("12"), "|gt:10:hi,lo"), "hi");
+        assert_eq!(f(json!(5), "|lt:10:hi,lo"), "hi");
+        assert_eq!(f(json!("x"), "|gt:10:hi,lo|?"), "?");
+        assert_eq!(format(None, "|sign:a,b", true), "", "a missing value picks nothing, not a dash");
+        assert_eq!(f(json!(1.25), "|2"), "1,25");
+        assert_eq!(f(json!(1.25), "|2|."), "1.25", "decimal point for attributes");
+        assert_eq!(f(json!([5, 5]), "|path:20x10"), "M0,5 L20,5");
+        assert_eq!(f(json!([7]), "|path:20x10"), "M0,5 L20,5");
+        assert_eq!(f(json!([0, 10]), "|path:20x10"), "M0,10 L20,0");
+        assert_eq!(f(json!("no list"), "|path:20x10"), "");
+    }
+
+    #[test]
+    fn headers_only_take_settings() {
+        let def = |h: Value| {
+            SourceDef::parse(&json!({"id": "s", "url": "https://h.example/x?k={setting.key}", "headers": h}))
+        };
+        let mut set = Map::new();
+        set.insert("token".into(), json!("abc def"));
+        set.insert("key".into(), json!("k&1"));
+        let d = def(json!({"Authorization": "Bearer {setting.token}"})).unwrap();
+        let (url, headers, key) = d.resolve_all(&set).unwrap();
+        assert_eq!(url, "https://h.example/x?k=k%261");
+        assert_eq!(headers, vec![("Authorization".to_string(), "Bearer abc def".to_string())]);
+        // same URL, other token: a separate entry
+        set.insert("token".into(), json!("other"));
+        assert_ne!(d.resolve_all(&set).unwrap().2, key);
+        set.insert(
+            "token".into(),
+            json!(
+                "a
+X-Evil: 1"
+            ),
+        );
+        assert!(d.resolve_all(&set).is_err());
+        assert!(def(json!({"Cookie": "a=b"})).is_err());
+        assert!(def(json!({"Bad Name": "x"})).is_err());
+        assert!(def(json!({"X-Data": "{other.value}"})).unwrap().resolve_all(&set).is_err());
+        let file =
+            SourceDef::parse(&json!({"id": "f", "type": "file-json", "path": "{setting.p}", "headers": {"A": "b"}}));
+        assert!(file.is_err());
+        assert_eq!(redact("https://u:p@h.example/a/b?key=secret"), "https://h.example/a/b");
+        assert_eq!(redact("http://127.0.0.1:8299/x?k=1"), "http://127.0.0.1:8299/x");
     }
 
     #[test]

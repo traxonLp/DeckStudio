@@ -136,6 +136,17 @@ fn action_summary(st: Store, v: &Value) -> String {
     if t.is_empty() {
         return tr("Keine Aktion").into();
     }
+    if model::is_face(a, &st.key.get()) {
+        let id = s(a, "face");
+        let name = if id.is_empty() {
+            tr("Standard-Uhr").to_string()
+        } else {
+            st.faces
+                .with(|l| l.iter().find(|f| f["id"] == id).map(|f| s(f, "name").to_string()))
+                .unwrap_or_else(|| id.to_string())
+        };
+        return format!("{} › {name}", tr("Eigene Anzeige"));
+    }
     if t == "plugin" {
         return match st.plugin_action(s(a, "plugin")) {
             Some((p, act)) => format!("{} › {}", s(&p, "name"), s(&act, "name")),
@@ -196,11 +207,12 @@ fn KeyPane() -> impl IntoView {
     let prev = move || {
         let v = v.get();
         let a = &v["action"];
-        if st.key.get() == WIDE && s(a, "type") == "smallwindow" && a["mode"].as_i64() == Some(3) {
+        if model::is_face(a, &st.key.get()) {
             let h = clock_sig.get();
             format!(
-                "background-image:url(/api/clock.png?page={}&s={h});background-size:contain;background-repeat:no-repeat;background-position:center",
-                st.page.get()
+                "background-image:url(/api/clock.png?page={}&key={}&s={h});background-size:contain;background-repeat:no-repeat;background-position:center",
+                st.page.get(),
+                st.key.get()
             )
         } else if !s(&v, "icon").is_empty() {
             format!("background-image:url(/icons/{})", s(&v, "icon"))
@@ -258,6 +270,8 @@ fn KeyPane() -> impl IntoView {
                 }
                 "media" => k["action"] = json!({"type": "hotkey", "keys": "Play_Pause"}),
                 "smallwindow" => k["action"] = json!({"type": "smallwindow", "mode": 1}),
+                // the wide key shows an own display as its small window
+                "face" if key == WIDE => k["action"] = json!({"type": "smallwindow", "mode": 3}),
                 _ => k["action"] = json!({"type": t}),
             }
             if let Some(id) = new_folder {
@@ -277,17 +291,23 @@ fn KeyPane() -> impl IntoView {
                 <div style="display:flex;flex-direction:column;gap:3px;min-width:0;flex:1">
                     <span id="keyName">{name}</span>
                     <span id="keySum">{move || action_summary(st, &v.get())}</span>
-                    <div class="links">
-                        <a class="lnk" on:click=move |_| { if let Some(i) = file_input.get() { i.click(); } }>
-                            {tr("Bild ersetzen")}
-                        </a>
-                        <a class="lnk" on:click=move |_| st.over.set(crate::store::Over::Packs)>{tr("Icon-Paket")}</a>
-                        <Show when=move || !s(&v.get(), "icon").is_empty()>
-                            <a class="lnk" on:click=move |_| edit_key(st, |k| { k.as_object_mut().map(|o| o.remove("icon")); })>
-                                {tr("Entfernen")}
+                    // an own display draws the whole key: its own image would not be seen
+                    <Show
+                        when=move || !model::is_face(&v.get()["action"], &st.key.get())
+                        fallback=|| view! { <span class="hint" style="margin:0">{tr("Das Bild zeichnet die Anzeige.")}</span> }
+                    >
+                        <div class="links">
+                            <a class="lnk" on:click=move |_| { if let Some(i) = file_input.get() { i.click(); } }>
+                                {tr("Bild ersetzen")}
                             </a>
-                        </Show>
-                    </div>
+                            <a class="lnk" on:click=move |_| st.over.set(crate::store::Over::Packs)>{tr("Icon-Paket")}</a>
+                            <Show when=move || !s(&v.get(), "icon").is_empty()>
+                                <a class="lnk" on:click=move |_| edit_key(st, |k| { k.as_object_mut().map(|o| o.remove("icon")); })>
+                                    {tr("Entfernen")}
+                                </a>
+                            </Show>
+                        </div>
+                    </Show>
                     <input
                         type="file"
                         accept="image/*"
@@ -636,10 +656,7 @@ fn ActionPicker(v: Memo<Value>, on_pick: Callback<String>) -> impl IntoView {
 fn ActionFields(v: Memo<Value>) -> impl IntoView {
     let st = use_store();
     let set = move |f: &'static str, val: Value| edit_key(st, |k| k["action"][f] = val);
-    let own_display = Memo::new(move |_| {
-        let a = &v.get()["action"];
-        model::ui_type(a) == "smallwindow" && a["mode"].as_i64() == Some(3)
-    });
+    let own_display = Memo::new(move |_| model::is_face(&v.get()["action"], &st.key.get()));
     let text_field = move |label: &'static str, f: &'static str, ph: &'static str| {
         view! {
             <label>
