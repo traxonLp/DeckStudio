@@ -10,3 +10,6 @@ crates/studio-ui/dist/
 # Planning and internal notes (stay local)
 docs/
 *PLAN*.md
+
+# Design drafts (stay local)
+watchfaces/
