@@ -240,7 +240,7 @@ pub struct SourceDef {
     fields: Vec<(String, String)>,
 }
 
-fn is_name(s: &str) -> bool {
+pub fn is_name(s: &str) -> bool {
     !s.is_empty() && s.len() <= 40 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
@@ -268,6 +268,18 @@ impl SourceDef {
             fields.push((name.clone(), path.to_string()));
         }
         Ok(SourceDef { id, kind, target, every, fields })
+    }
+
+    /// For `file-*`: the setting that holds the path (`{setting.x}` -> `x`).
+    pub fn file_setting(&self) -> Option<&str> {
+        self.kind.is_file().then(|| self.target.strip_prefix("{setting.")?.strip_suffix('}')).flatten()
+    }
+
+    /// For `http-*`: the host part of the URL as written (it may contain `{setting.…}`).
+    pub fn host(&self) -> Option<&str> {
+        let rest = self.target.split_once("://")?.1;
+        let host = rest.split(['/', '?', '#']).next()?;
+        Some(host.rsplit_once('@').map_or(host, |(_, h)| h)).filter(|h| !h.is_empty() && !self.kind.is_file())
     }
 
     /// The URL or path with the settings filled in.
@@ -544,6 +556,44 @@ impl Hub {
         out
     }
 
+    /// For the editor: the state of these sources with these settings, in their order. Does not keep them
+    /// fetched (rendering does).
+    pub fn status_of(&self, defs: &[SourceDef], settings: &Map<String, Value>) -> Vec<Value> {
+        let m = self.map.lock();
+        defs.iter()
+            .map(|d| {
+                let base = json!({"id": d.id, "host": d.host(), "file": d.kind.is_file()});
+                let e = d.resolve(settings).map(|t| m.get(&format!("{:?}|{t}", d.kind)));
+                let mut v = base;
+                match e {
+                    Err(err) => v["error"] = json!(err),
+                    Ok(None) => v["busy"] = json!(true),
+                    Ok(Some(e)) => {
+                        v["ok"] = json!(e.data.is_some() && e.error.is_none());
+                        v["age"] = json!(e.at.map(age_minutes));
+                        v["error"] = json!(e.error);
+                        v["busy"] = json!(e.busy || e.data.is_none() && e.error.is_none());
+                    }
+                }
+                v
+            })
+            .collect()
+    }
+
+    /// "Jetzt abrufen": fetch these sources on the next tick, whatever their interval says.
+    pub fn refresh(&self, defs: &[SourceDef], settings: &Map<String, Value>) {
+        let now = Instant::now();
+        let mut m = self.map.lock();
+        for d in defs {
+            if let Some(e) = d.resolve(settings).ok().and_then(|t| m.get_mut(&format!("{:?}|{t}", d.kind))) {
+                e.next = now;
+                e.fails = 0;
+                e.wanted = now;
+                e.mtime = None;
+            }
+        }
+    }
+
     /// For the editor: every known source with its state.
     pub fn status(&self) -> Value {
         let m = self.map.lock();
@@ -677,6 +727,22 @@ mod tests {
         let v = hub.values(std::slice::from_ref(&def), &set);
         assert_eq!((v["poe.divine"].clone(), v["poe.@ok"].clone()), (json!(172.53), json!(0)));
         assert!(v["poe.@error"].as_str().unwrap().contains("JSON"));
+        // the editor's status line, and "Jetzt abrufen" after the file is fixed
+        let st = hub.status_of(std::slice::from_ref(&def), &set);
+        assert_eq!(
+            (st[0]["id"].as_str(), st[0]["ok"].as_bool(), st[0]["file"].as_bool()),
+            (Some("poe"), Some(false), Some(true))
+        );
+        assert!(st[0]["error"].as_str().unwrap().contains("JSON"));
+        std::fs::write(&file, ninja().to_string()).unwrap();
+        assert!(hub.due().is_empty(), "waits for its interval");
+        hub.refresh(std::slice::from_ref(&def), &set);
+        for k in hub.due() {
+            hub.fetch_key(&k);
+        }
+        assert_eq!(hub.status_of(std::slice::from_ref(&def), &set)[0]["ok"], json!(true));
+        let st = hub.status_of(std::slice::from_ref(&def), &Map::new());
+        assert!(st[0]["error"].as_str().unwrap().contains("leer"), "{st:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

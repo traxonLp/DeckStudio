@@ -119,7 +119,7 @@ fn key_val(st: Store) -> Memo<Value> {
 }
 
 /// Edit the selected key (created if missing).
-fn edit_key(st: Store, f: impl FnOnce(&mut Value)) {
+pub fn edit_key(st: Store, f: impl FnOnce(&mut Value)) {
     let (pg, k) = (st.page.get_untracked(), st.key.get_untracked());
     st.edit(|c| {
         let v = &mut c["pages"][&pg]["keys"][&k];
@@ -186,7 +186,11 @@ fn KeyPane() -> impl IntoView {
     let clock_sig = RwSignal::new(0usize);
     Effect::new(move |_| {
         let v = v.get();
-        let h = s(&v["action"], "svg").len() * 2 + v["action"]["seconds"].as_bool().unwrap_or(false) as usize;
+        let a = &v["action"];
+        let h = (s(a, "face").to_string() + &a["settings"].to_string())
+            .bytes()
+            .fold(5381usize, |h, b| h.wrapping_mul(33) ^ b as usize)
+            ^ a["seconds"].as_bool().unwrap_or(false) as usize;
         set_timeout(move || clock_sig.set(h), std::time::Duration::from_millis(800));
     });
     let prev = move || {
@@ -632,6 +636,10 @@ fn ActionPicker(v: Memo<Value>, on_pick: Callback<String>) -> impl IntoView {
 fn ActionFields(v: Memo<Value>) -> impl IntoView {
     let st = use_store();
     let set = move |f: &'static str, val: Value| edit_key(st, |k| k["action"][f] = val);
+    let own_display = Memo::new(move |_| {
+        let a = &v.get()["action"];
+        model::ui_type(a) == "smallwindow" && a["mode"].as_i64() == Some(3)
+    });
     let text_field = move |label: &'static str, f: &'static str, ph: &'static str| {
         view! {
             <label>
@@ -828,7 +836,6 @@ fn ActionFields(v: Memo<Value>) -> impl IntoView {
                             </select>
                         </label>
                         {(cur == 2).then(|| hint(tr("Bei „Hintergrundbild“ wird das Bild der Taste gezeigt (breit, 2 Felder).")))}
-                        {(cur == 3).then(|| own_clock_fields(st, &a))}
                     }
                         .into_any()
                 }
@@ -894,6 +901,9 @@ fn ActionFields(v: Memo<Value>) -> impl IntoView {
                 _ => ().into_any(),
             }
         }}
+        // own display: outside the block above, which is built anew on every change of the key; this one
+        // only when "own clock" is switched on or off, so its fields keep focus while typing
+        {move || own_display.get().then(|| crate::faces::fields(st, v))}
     }
 }
 
@@ -1122,77 +1132,5 @@ fn ProfilePane() -> impl IntoView {
             </div>
             <p class="hint" style="margin:0">{tr("Profile wechselst du oben über die Auswahl.")}</p>
         </div>
-    }
-}
-
-/// Extras for the own clock on the wide key: seconds, own SVG design.
-fn own_clock_fields(st: Store, a: &Value) -> impl IntoView + use<> {
-    let seconds = a["seconds"].as_bool().unwrap_or(false);
-    let own = !s(a, "svg").is_empty();
-    let svg_input: NodeRef<leptos::html::Input> = NodeRef::new();
-    let load = move |f: web_sys::File| {
-        spawn_local(async move {
-            let text = wasm_bindgen_futures::JsFuture::from(f.text())
-                .await
-                .ok()
-                .and_then(|v| v.as_string())
-                .unwrap_or_default();
-            if text.len() > 256 * 1024 {
-                st.toast(tr("Das SVG ist zu groß (max. 256 KB)."), true, None);
-            } else if !text.contains("<svg") {
-                st.toast(tr("Das ist keine SVG-Datei."), true, None);
-            } else {
-                edit_key(st, |k| k["action"]["svg"] = json!(text));
-                st.toast(tr("Eigenes Design übernommen."), false, None);
-            }
-        });
-    };
-    view! {
-        <label>
-            <span>{tr("Sekunden anzeigen")}</span>
-            <input
-                type="checkbox"
-                prop:checked=seconds
-                on:change=move |e| {
-                    let on = event_target_checked(&e);
-                    edit_key(st, |k| k["action"]["seconds"] = json!(on));
-                }
-            />
-        </label>
-        <div class="links" style="display:flex;gap:12px;flex-wrap:wrap">
-            <a class="lnk" on:click=move |_| { if let Some(i) = svg_input.get() { i.click(); } }>
-                {tr("Eigenes Design laden (SVG) …")}
-            </a>
-            {own
-                .then(|| {
-                    view! {
-                        <a
-                            class="lnk"
-                            on:click=move |_| edit_key(st, |k| { k["action"].as_object_mut().map(|o| o.remove("svg")); })
-                        >
-                            {tr("Standard-Design")}
-                        </a>
-                    }
-                })}
-            <a class="lnk" href="/api/clock-template.svg" download="uhr-vorlage.svg">{tr("Vorlage herunterladen")}</a>
-        </div>
-        <input
-            type="file"
-            accept=".svg,image/svg+xml"
-            class="hidden"
-            node_ref=svg_input
-            on:change=move |e| {
-                let inp: web_sys::HtmlInputElement = event_target(&e);
-                if let Some(f) = inp.files().and_then(|f| f.get(0)) {
-                    load(f);
-                }
-                inp.set_value("");
-            }
-        />
-        <p class="hint" style="margin:0">
-            {if own { tr("Eigenes Design aktiv.") } else { tr("Standard-Design aktiv.") }}
-            " "
-            {tr("Ein SVG mit 432 × 196 px. Platzhalter: {HH} {MM} {SS} {:SS} {H} {hh} {AMPM} {DAY} {DD} {MO} {YYYY} {DATE} {DAYPCT} {DAYFRAC} (0–1, z. B. für scale()).")}
-        </p>
     }
 }

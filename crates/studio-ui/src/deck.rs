@@ -158,8 +158,8 @@ fn Key(k: String) -> impl IntoView {
         let v = val.get();
         let a = &v["action"];
         (is_wide && s(a, "type") == "smallwindow" && a["mode"].as_i64() == Some(3)).then(|| {
-            let svg = s(a, "svg");
-            let h = svg.bytes().fold(5381u32, |h, b| h.wrapping_mul(33) ^ b as u32);
+            let id = s(a, "face").to_string() + &a["settings"].to_string();
+            let h = id.bytes().fold(5381u32, |h, b| h.wrapping_mul(33) ^ b as u32);
             (a["seconds"].as_bool().unwrap_or(false), h)
         })
     });
@@ -282,6 +282,17 @@ fn Key(k: String) -> impl IntoView {
                 drop_over.set(false);
                 let file = e.data_transfer().and_then(|d| d.files()).and_then(|f| f.get(0));
                 if let Some(f) = file {
+                    // an own display (.deckface) only fits the wide key; anything else is the key's image
+                    if f.name().to_lowercase().ends_with(".deckface") {
+                        if k_drop != WIDE {
+                            st.toast(tr("Eine Anzeige passt nur auf die breite Taste."), true, None);
+                            return;
+                        }
+                        st.pane.set(Pane::Key);
+                        st.key.set(k_drop.clone());
+                        crate::faces::import(st, f, false);
+                        return;
+                    }
                     st.key.set(k_drop.clone());
                     set_icon(f);
                 }

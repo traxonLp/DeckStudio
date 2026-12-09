@@ -105,6 +105,13 @@ pub struct Store {
     pub upd_bump: RwSignal<u32>,
     /// /api/wallpapers
     pub wallpapers: RwSignal<Vec<Value>>,
+    /// /api/faces (installed own displays), loaded when the wide key's panel first needs it
+    pub faces: RwSignal<Vec<Value>>,
+    pub faces_loaded: StoredValue<bool>,
+    /// bumped after an import: preview images of displays load again
+    pub face_bust: RwSignal<u32>,
+    /// a display with the same id is installed: the file and the question, until the user decides
+    pub face_ask: RwSignal<Option<(web_sys::File, String)>, LocalStorage>,
     /// /api/market (Null until the marketplace is opened)
     pub market: RwSignal<Value>,
     /// page the generator offers first ("Neu im Generator", edit)
@@ -143,6 +150,10 @@ impl Store {
             upd_n: RwSignal::new(0),
             upd_bump: RwSignal::new(0),
             wallpapers: RwSignal::new(Vec::new()),
+            faces: RwSignal::new(Vec::new()),
+            faces_loaded: StoredValue::new(false),
+            face_bust: RwSignal::new(0),
+            face_ask: RwSignal::new_local(None),
             market: RwSignal::new(Value::Null),
             preferred: StoredValue::new(None),
             rev: StoredValue::new(0),
@@ -304,6 +315,12 @@ impl Store {
     pub async fn load_wallpapers(&self) {
         let w = api::get("/api/wallpapers").await.ok().and_then(|v| v.as_array().cloned()).unwrap_or_default();
         self.wallpapers.set(w);
+    }
+
+    pub async fn load_faces(&self) {
+        self.faces_loaded.set_value(true);
+        let f = api::get("/api/faces").await.ok().and_then(|v| v.as_array().cloned()).unwrap_or_default();
+        self.faces.set(f);
     }
 
     pub async fn load_plugins(&self) {

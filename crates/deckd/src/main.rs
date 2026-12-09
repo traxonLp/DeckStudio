@@ -15,6 +15,7 @@ mod anim;
 mod clock;
 mod config;
 mod datasrc;
+mod faces;
 mod http;
 mod images;
 mod importer;
