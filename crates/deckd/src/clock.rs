@@ -9,12 +9,15 @@
 //!
 //! Data (see datasrc.rs): `{source.field}`, `{setting.name}`, optionally formatted: `{poe.divine|0}`.
 //! Only names whose first part is a known source or `setting` are replaced; the values are XML-escaped.
+//!
+//! Arithmetic: `{=expr|format}` with numbers, `+ - * /`, parentheses, data names (`poe.divine`,
+//! `setting.x`) and the clock values without braces (`HH`, `MM`, `SS`, `DAYFRAC` …): `{=MM*6|.}`.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use chrono::{Datelike, Local, Timelike};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::{datasrc, images};
 
@@ -60,6 +63,113 @@ fn fill_data(svg: &str, data: &HashMap<String, Value>, english: bool) -> String 
     .into_owned()
 }
 
+/// Arithmetic in a placeholder. `get` gives the value of a name (None: unknown or not a number); the
+/// result is None when a name has no value, on division by zero, or when the expression is malformed.
+pub fn eval(expr: &str, get: &dyn Fn(&str) -> Option<f64>) -> Option<f64> {
+    struct P<'a> {
+        s: &'a [u8],
+        i: usize,
+        depth: u32,
+        get: &'a dyn Fn(&str) -> Option<f64>,
+    }
+    impl P<'_> {
+        fn ws(&mut self) {
+            while self.s.get(self.i) == Some(&b' ') {
+                self.i += 1;
+            }
+        }
+        fn peek(&mut self) -> Option<u8> {
+            self.ws();
+            self.s.get(self.i).copied()
+        }
+        fn expr(&mut self) -> Option<f64> {
+            let mut v = self.term()?;
+            while let Some(op @ (b'+' | b'-')) = self.peek() {
+                self.i += 1;
+                let r = self.term()?;
+                v = if op == b'+' { v + r } else { v - r };
+            }
+            Some(v)
+        }
+        fn term(&mut self) -> Option<f64> {
+            let mut v = self.factor()?;
+            while let Some(op @ (b'*' | b'/')) = self.peek() {
+                self.i += 1;
+                let r = self.factor()?;
+                v = if op == b'*' {
+                    v * r
+                } else if r != 0.0 {
+                    v / r
+                } else {
+                    return None;
+                };
+            }
+            Some(v)
+        }
+        fn factor(&mut self) -> Option<f64> {
+            self.depth += 1;
+            if self.depth > 64 {
+                return None;
+            }
+            let v = match self.peek()? {
+                b'-' => {
+                    self.i += 1;
+                    -self.factor()?
+                }
+                b'(' => {
+                    self.i += 1;
+                    let v = self.expr()?;
+                    (self.peek()? == b')').then_some(())?;
+                    self.i += 1;
+                    v
+                }
+                c => {
+                    let start = self.i;
+                    let num = c.is_ascii_digit() || c == b'.';
+                    while self.s.get(self.i).is_some_and(|b| {
+                        if num {
+                            b.is_ascii_digit() || *b == b'.'
+                        } else {
+                            b.is_ascii_alphanumeric() || b"_.@".contains(b)
+                        }
+                    }) {
+                        self.i += 1;
+                    }
+                    let t = std::str::from_utf8(&self.s[start..self.i]).ok().filter(|t| !t.is_empty())?;
+                    if num { t.parse().ok()? } else { (self.get)(t)? }
+                }
+            };
+            self.depth -= 1;
+            Some(v)
+        }
+    }
+    let mut p = P { s: expr.as_bytes(), i: 0, depth: 0, get };
+    let v = p.expr()?;
+    (p.peek().is_none() && v.is_finite()).then_some(v)
+}
+
+/// `{=expr|format}` placeholders.
+fn fill_math(svg: &str, data: &HashMap<String, Value>, clock: &HashMap<&str, f64>, english: bool) -> String {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| regex::Regex::new(r"\{=([A-Za-z0-9_.@ +\-*/()]+)((?:\|[^{}|<>]*)*)\}").expect("regex"));
+    let get = |name: &str| -> Option<f64> {
+        if name.contains('.') {
+            match data.get(name)? {
+                Value::Number(n) => n.as_f64(),
+                Value::String(s) => s.trim().parse().ok(),
+                _ => None,
+            }
+        } else {
+            clock.get(name).copied()
+        }
+    };
+    re.replace_all(svg, |c: &regex::Captures| {
+        let v = eval(&c[1], &get).map(|n| if n.fract() == 0.0 && n.abs() < 1e15 { json!(n as i64) } else { json!(n) });
+        datasrc::xml_escape(&datasrc::format(v.as_ref(), &c[2], !english))
+    })
+    .into_owned()
+}
+
 /// The template with its placeholders filled in for `now` and the data values.
 pub fn fill(
     template: &str,
@@ -93,6 +203,20 @@ pub fn fill(
         ("{DAYFRAC}", format!("{frac:.4}")),
     ];
     let svg = vals.iter().fold(template.to_string(), |s, (k, v)| s.replace(k, v));
+    let clock: HashMap<&str, f64> = [
+        ("HH", f64::from(now.hour())),
+        ("H", f64::from(now.hour())),
+        ("hh", f64::from(h12)),
+        ("MM", f64::from(now.minute())),
+        ("SS", f64::from(now.second())),
+        ("DD", f64::from(now.day())),
+        ("MO", f64::from(now.month())),
+        ("YYYY", f64::from(now.year())),
+        ("DAYPCT", frac * 100.0),
+        ("DAYFRAC", frac),
+    ]
+    .into();
+    let svg = fill_math(&svg, data, &clock, english);
     fill_data(&svg, data, english)
 }
 
@@ -139,6 +263,33 @@ mod tests {
             "172,5 - [] &lt;Settlers &amp; co&gt; {other.x} .c{fill:red} 14"
         );
         assert_eq!(fill("{poe.divine|0}", &t, false, true, &data), "173");
+    }
+
+    #[test]
+    fn arithmetic() {
+        let vals: HashMap<&str, f64> = [("a.x", 6.0), ("a.y", 4.0), ("MM", 30.0)].into();
+        let get = |n: &str| vals.get(n).copied();
+        assert_eq!(eval("a.x / a.y", &get), Some(1.5));
+        assert_eq!(eval("(a.x + a.y) * -2 - 1", &get), Some(-21.0));
+        assert_eq!(eval("MM*6", &get), Some(180.0));
+        assert_eq!(eval("a.x/0", &get), None);
+        assert_eq!(eval("a.z + 1", &get), None);
+        assert_eq!(eval("a.x +", &get), None);
+        assert_eq!(eval("(1", &get), None);
+        assert_eq!(eval(&"(".repeat(500), &get), None, "deep nesting must not overflow the stack");
+
+        let t = Local.with_ymd_and_hms(2026, 12, 7, 14, 5, 3).unwrap();
+        let data: HashMap<String, Value> = [
+            ("poe.divine".to_string(), json!(172.5)),
+            ("poe.exalt".to_string(), json!("1.15")),
+            ("poe.change".to_string(), json!(-3.2)),
+            ("poe.line".to_string(), json!([1, 3, null, 2])),
+        ]
+        .into();
+        let tpl = "{=poe.divine/poe.exalt|1} {=MM*6} rotate({=MM*6+SS/10|.}) {=poe.nope*2|?} \
+                   {poe.change|sign:#4c4,#c44} {=poe.divine-200|gt:0:up,down} {poe.line|path:30x10}";
+        assert_eq!(fill(tpl, &t, false, false, &data), "150,0 30 rotate(30.3) ? #c44 down M0,10 L10,0 L30,5");
+        assert_eq!(fill("{=poe.divine/poe.exalt|1}", &t, false, true, &data), "150.0");
     }
 
     #[test]

@@ -289,7 +289,7 @@ fn setting_field(st: Store, v: Memo<Value>, d: Value) -> impl IntoView {
     let id = s(&d, "id").to_string();
     let label = d["label"].as_str().filter(|l| !l.trim().is_empty()).unwrap_or(&id).to_string();
     let ty = d["type"].as_str().unwrap_or("text").to_string();
-    let default = if ty == "file" { String::new() } else { text_of(&d["default"]) };
+    let default = if matches!(ty.as_str(), "file" | "secret") { String::new() } else { text_of(&d["default"]) };
     let id_get = id.clone();
     let val = move || text_of(&v.get()["action"]["settings"][&id_get]);
     // Copy, so every handler below can take it
@@ -364,6 +364,19 @@ fn setting_field(st: Store, v: Memo<Value>, d: Value) -> impl IntoView {
             }
             .into_any()
         }
+        // a token: stored in the key like every value, shown as dots, never exported
+        "secret" => view! {
+            <input
+                type="password"
+                autocomplete="off"
+                prop:value=val
+                on:input=move |e| {
+                    let t = event_target_value(&e);
+                    set((!t.is_empty()).then(|| json!(t)));
+                }
+            />
+        }
+        .into_any(),
         "file" => view! {
             <input
                 placeholder=tr("Pfad zur Datei")

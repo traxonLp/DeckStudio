@@ -29,7 +29,13 @@ pub const FORMAT: u64 = 1;
 const MAX_SVG: u64 = 256 * 1024;
 const MAX_UNPACKED: u64 = 5 * 1024 * 1024;
 const MAX_FILES: usize = 500;
-const SETTING_TYPES: [&str; 5] = ["text", "number", "select", "color", "file"];
+const SETTING_TYPES: [&str; 6] = ["text", "number", "select", "color", "file", "secret"];
+
+/// Settings only the user fills in: a path on this computer, a token. No default from the file, never
+/// exported.
+fn personal(def: &Value) -> bool {
+    matches!(def["type"].as_str(), Some("file" | "secret"))
+}
 
 /// An installed display, checked.
 #[derive(Debug)]
@@ -138,12 +144,12 @@ impl Face {
     }
 
     /// The settings as the design and the sources see them: the defaults from face.json, overwritten by
-    /// the values of the key. A `file` setting never takes a default from the file.
+    /// the values of the key. A `file` or `secret` setting never takes a default from the file.
     pub fn settings(&self, values: &Map<String, Value>) -> Map<String, Value> {
         let mut out = Map::new();
         for d in self.setting_defs() {
             if let (Some(id), Some(v)) = (d["id"].as_str(), d.get("default"))
-                && d["type"] != "file"
+                && !personal(d)
                 && !v.is_null()
             {
                 out.insert(id.to_string(), v.clone());
@@ -321,7 +327,7 @@ impl Faces {
     }
 
     /// The display as a `.deckface` to pass on, with `values` (the settings of a key) as the new
-    /// defaults. `file` settings are left out: they are paths on this computer.
+    /// defaults. `file` and `secret` settings are left out: paths on this computer, tokens.
     pub fn export(&self, id: &str, values: &Map<String, Value>) -> anyhow::Result<Vec<u8>> {
         let face = self.get(id).map_err(anyhow::Error::msg)?;
         let mut meta = face.meta.clone();
@@ -331,7 +337,7 @@ impl Faces {
         meta["id"] = json!(face.id);
         if let Some(defs) = meta["settings"].as_array_mut() {
             for d in defs {
-                if d["type"] == "file" {
+                if personal(d) {
                     if let Some(o) = d.as_object_mut() {
                         o.remove("default");
                     }
@@ -555,7 +561,8 @@ mod tests {
             "format": 1, "id": "poe-currency", "name": "PoE", "version": version,
             "settings": [
                 {"id": "league", "type": "text", "default": "Covens"},
-                {"id": "log", "type": "file", "default": "C:/secret.json"}
+                {"id": "log", "type": "file", "default": "C:/secret.json"},
+                {"id": "token", "type": "secret", "default": "from-the-file"}
             ],
             "sources": [{"id": "poe", "type": "http-json",
                 "url": "https://poe.ninja/poe1/api?league={setting.league}", "fields": {"divine": "lines[0].v"}}]
@@ -594,6 +601,7 @@ mod tests {
         let s = f.settings(&Map::new());
         assert_eq!(s["league"], "Covens");
         assert!(s.get("log").is_none(), "a file setting never takes a default from the file");
+        assert!(s.get("token").is_none(), "nor a secret");
         let s = f.settings(&json!({"league": "Settlers"}).as_object().unwrap().clone());
         assert_eq!(s["league"], "Settlers");
 
@@ -606,12 +614,14 @@ mod tests {
         assert!(!root.join("poe-currency/assets").exists(), "replaced as a whole");
 
         // export: the key's values become the defaults, file paths stay here
-        let vals = json!({"league": "Settlers", "log": "C:/me/x.json"}).as_object().unwrap().clone();
+        let vals =
+            json!({"league": "Settlers", "log": "C:/me/x.json", "token": "hunter2"}).as_object().unwrap().clone();
         let out = faces.export("poe-currency", &vals).unwrap();
         let files = unzip(&out).unwrap();
         let meta: Value = serde_json::from_slice(&files.iter().find(|f| f.0 == "face.json").unwrap().1).unwrap();
         assert_eq!(meta["settings"][0]["default"], "Settlers");
         assert!(meta["settings"][1].get("default").is_none());
+        assert!(meta["settings"][2].get("default").is_none());
         assert!(!String::from_utf8_lossy(&out).contains("C:/me"));
         let _ = std::fs::remove_dir_all(&root);
     }

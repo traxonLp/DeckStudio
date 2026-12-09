@@ -6,14 +6,15 @@ dem Netz oder aus einer lokalen Datei). Design und Quellen stecken zusammen in e
 die man importiert und weitergibt. Deck Studio liefert dafür nur das Framework, keine fertigen Anzeigen für bestimmte
 Dienste.
 
-Diese Datei beschreibt, was es gibt. Was geplant ist (Rechnen und Schwellwerte in Platzhaltern, Anzeigen auf normalen
-Tasten), steht hier erst, wenn es gebaut ist.
+Diese Datei beschreibt, was es gibt. Was geplant ist (Anzeigen auf normalen Tasten), steht hier erst, wenn es gebaut
+ist.
 
 - [Überblick](#überblick)
 - [Wo eine Anzeige konfiguriert wird](#wo-eine-anzeige-konfiguriert-wird)
 - [Anzeige-Datei (.deckface)](#anzeige-datei-deckface)
 - [Design (SVG)](#design-svg)
 - [Platzhalter](#platzhalter)
+- [Rechnen](#rechnen)
 - [Formatierung](#formatierung)
 - [Datenquellen](#datenquellen)
 - [Feldpfade](#feldpfade)
@@ -129,8 +130,8 @@ Unbekannte Felder werden ignoriert.
 |---|---|
 | `id` | Name im Platzhalter `{setting.id}`; Buchstaben, Ziffern, `_`, `-` |
 | `label` | Beschriftung im Formular, sonst die `id` |
-| `type` | `text` (Vorgabe), `number` (optional `min`, `max`, `step`), `select` (braucht `options`: Texte oder `{ "value": …, "label": "…" }`), `color` (`#rrggbb`), `file` |
-| `default` | Wert, solange die Taste keinen eigenen hat. Bei `file` wird er nie benutzt. |
+| `type` | `text` (Vorgabe), `number` (optional `min`, `max`, `step`), `select` (braucht `options`: Texte oder `{ "value": …, "label": "…" }`), `color` (`#rrggbb`), `file`, `secret` (Token oder Passwort, als Punkte angezeigt) |
+| `default` | Wert, solange die Taste keinen eigenen hat. Bei `file` und `secret` wird er nie benutzt. |
 
 Ein Pfad für eine `file-*`-Quelle muss aus einer Einstellung vom Typ `file` kommen, damit ihn immer die Person selbst
 wählt.
@@ -145,7 +146,7 @@ wählt.
 - **Einzelnes SVG**: wird zu einer Anzeige `custom-<Prüfsumme>` ohne Quellen, mit dem Dateinamen als `name`. Dasselbe
   SVG ein zweites Mal ergibt dieselbe Anzeige.
 - **Export**: „Als .deckface speichern“ packt die Anzeige der Taste. Die Werte der Taste werden darin zu den neuen
-  `default`-Werten, außer bei `file`-Einstellungen (das sind Pfade auf diesem Rechner).
+  `default`-Werten, außer bei `file`- und `secret`-Einstellungen (Pfade auf diesem Rechner, Tokens).
 - **Entwerfen**: „Gerüst herunterladen“, importieren, „Ordner öffnen“. Ändert sich `face.svg` oder `face.json` in
   `faces\<id>\`, zeichnet Deck Studio die Taste beim nächsten Takt mit der neuen Fassung, ohne erneuten Import.
 
@@ -211,6 +212,25 @@ Regeln:
   [Ersatztext](#formatierung).
 - Werte werden für XML maskiert: `<`, `>`, `&` und Anführungszeichen aus den Daten können das SVG nicht verändern.
 
+## Rechnen
+
+`{=Ausdruck}` rechnet mit Zahlen, `+ - * /` und Klammern. Namen im Ausdruck stehen ohne Klammern:
+
+- Daten und Einstellungen: `poe.divine`, `poe.@age`, `setting.ziel`
+- Uhrzeit: `HH`, `H`, `hh`, `MM`, `SS`, `DD`, `MO`, `YYYY`, `DAYPCT`, `DAYFRAC`
+
+| Beispiel | Ergebnis |
+|---|---|
+| `{=poe.divine/poe.exalt\|1}` | Exalts je Divine, eine Nachkommastelle |
+| `{=(poe.jetzt-poe.vorher)/poe.vorher\|%\|1}` | Änderung in Prozent |
+| `transform="rotate({=MM*6\|.} 216 98)"` | Minutenzeiger einer Analoguhr |
+| `transform="rotate({=HH*30+MM/2\|.} 216 98)"` | Stundenzeiger (über 360° dreht SVG einfach weiter) |
+
+- Hinter dem Ausdruck folgt die [Formatierung](#formatierung) wie bei anderen Platzhaltern.
+- Fehlt ein Wert, ist er keine Zahl, oder wird durch 0 geteilt, erscheint der Ersatztext (Vorgabe `–`).
+- In Ausdrücken darf ein Name kein `-` enthalten (`-` ist Minus). Quellen und Felder dafür ohne Bindestrich benennen.
+- Text, der wie eine Zahl aussieht (`"12.5"`), zählt als Zahl.
+
 ## Formatierung
 
 Hinter dem Namen, durch `|` getrennt. Teile lassen sich kombinieren: `{x|k|1|n/a}`.
@@ -221,10 +241,23 @@ Hinter dem Namen, durch `|` getrennt. Teile lassen sich kombinieren: `{x|k|1|n/a
 | `0` … `99` | so viele Nachkommastellen, kaufmännisch gerundet | `\|0` → `173`, `\|1` → `172.5` |
 | `k` | Kurzform mit k / M / B | `81234.5` → `81.2k` |
 | `%` | mal 100, mit `%` | `0.256` → `25.6%` |
+| `.` | Dezimalpunkt auch mit deutscher Oberfläche (für Attribute) | `\|1\|.` → `172.5` |
+| `sign:A,B,C` | statt der Zahl: `A` wenn positiv, `B` wenn negativ, `C` bei 0 (ohne `C`: `A`) | `{poe.change\|sign:#4c4,#c44}` |
+| `gt:N:A,B` | `A` wenn der Wert größer als `N` ist, sonst `B` | `\|gt:200:#4c4,#888` → `#888` |
+| `lt:N:A,B` | `A` wenn der Wert kleiner als `N` ist, sonst `B` | `\|lt:200:tief,hoch` → `hoch` |
+| `path:BxH` | eine Liste von Zahlen als SVG-Pfad in einem Feld B × H (für `d`) | `[1,3,2]` → `M0,40 L100,0 L200,20` |
 | anderer Text | Ersatztext, solange kein Wert da ist | `\|n/a` → `n/a` |
 | *(leer)* | nichts zeigen, solange kein Wert da ist | `{x\|}` |
 
-- Mit deutscher Oberfläche steht ein Komma statt Punkt (`172,5`).
+- Mit deutscher Oberfläche steht ein Komma statt Punkt (`172,5`). In Attributen wie `transform`, `width` oder
+  `opacity` braucht SVG einen Punkt: dort `|.` anhängen. `{DAYFRAC}` hat immer einen Punkt.
+- `sign:`, `gt:` und `lt:` setzen Text ein, meist eine Farbe: `fill="{poe.change|sign:#4c4,#c44}"`. Ohne Wert
+  erscheint nichts oder der Ersatztext (`|sign:#4c4,#c44|#888`).
+- `path:` zeichnet einen Verlauf: der kleinste Wert unten, der größte oben, der erste links, der letzte rechts.
+  `null` in der Liste lässt eine Lücke im Abstand, nicht in der Linie. Gleiche Werte ergeben eine waagrechte Linie in
+  der Mitte. Beispiel mit der 7-Tage-Kurve von poe.ninja:
+  `<path d="{poe.verlauf|path:200x40}" transform="translate(24 120)" fill="none" stroke="#c8a062"/>` mit dem Feld
+  `"verlauf": "lines[id=divine].sparkline.data"`.
 - Text aus den Daten bleibt Text. Sieht er wie eine Zahl aus (`"12.5"`), wird er nur mit `0`–`99`, `k` oder `%`
   als Zahl formatiert.
 - `true`/`false` erscheinen als `true`/`false`. Listen und Objekte erscheinen als JSON, gekürzt auf 200 Zeichen.
@@ -252,6 +285,7 @@ Jede Quelle ist ein Objekt in `sources` von `face.json`:
 | `type` | nein | `http-json` (Vorgabe), `http-text`, `file-json`, `file-text` |
 | `url` | bei `http-*` | http- oder https-Adresse. Darf nur `{setting.…}`-Platzhalter enthalten. |
 | `path` | bei `file-*` | muss genau ein Platzhalter `{setting.name}` sein; die Einstellung hat den Typ `file` und enthält einen absoluten Pfad |
+| `headers` | nein | nur `http-*`: Objekt `Name → Wert`, z. B. `{ "Authorization": "Bearer {setting.token}" }`. Werte dürfen nur `{setting.…}`-Platzhalter enthalten. Nicht erlaubt: `Host`, `Cookie`, `Content-Length`, `Connection`, `Transfer-Encoding`, `User-Agent`, `Proxy-Authorization`. |
 | `every` | nein | Abstand der Abrufe in Sekunden. `http-*`: mindestens 60, Vorgabe 300. `file-*`: mindestens 1, Vorgabe 2. |
 | `fields` | nein | `Name → Feldpfad`. Namen: Buchstaben, Ziffern, `_`, `-`; nicht mit `@` beginnend. |
 
@@ -315,8 +349,11 @@ Die Vorschau im Editor lädt das Bild im selben Takt nach.
 
 Designs und Quellenbeschreibungen können von anderen stammen. Deshalb gilt:
 
-- **Nichts fließt ab:** URLs enthalten nur Einstellungen, nie Daten aus Quellen oder Dateien. Eine Anzeige kann
-  keine lokale Datei lesen und an einen Server schicken.
+- **Nichts fließt ab:** URLs und Header enthalten nur Einstellungen, nie Daten aus Quellen oder Dateien. Eine
+  Anzeige kann keine lokale Datei lesen und an einen Server schicken.
+- **Tokens bleiben hier:** `secret`-Einstellungen haben keine Vorgabe aus der Datei, kommen nicht in den Export, und
+  Protokoll, Fehlermeldungen und `/api/datasources` zeigen URLs ohne Query (dort stehen oft Schlüssel). Gespeichert
+  wird der Wert wie alle Einstellungen im Klartext in `config.json`.
 - **Dateien nur nach Wahl der Person:** `file-*`-Quellen lesen ausschließlich den Pfad aus einer Einstellung.
 - **Werte können das SVG nicht verändern:** alles Eingesetzte ist XML-maskiert.
 - **Keine Bilder von außen:** `<image>` lädt nur eingebettete `data:`-URIs und Dateien aus dem Ordner der Anzeige.
