@@ -13,6 +13,7 @@ mod panel;
 mod rail;
 mod select;
 mod store;
+mod tour;
 mod updates;
 mod wallpaper;
 
@@ -27,6 +28,7 @@ fn App() -> impl IntoView {
     provide_context(st);
     st.start();
     provide_context(generator::Gen::new());
+    provide_context(tour::Tour::new());
     // the boot animation of the CSS runs once
     set_timeout(
         || {
@@ -58,7 +60,11 @@ fn App() -> impl IntoView {
             st.info.set(None);
         } else if st.over.get_untracked() != Over::None {
             st.over.set(Over::None);
+        } else {
+            return;
         }
+        // used up: the tour (tour.rs) stays open
+        e.prevent_default();
     });
     let over = move || st.over.get();
     view! {
@@ -85,6 +91,7 @@ fn App() -> impl IntoView {
             <updates::Updates />
         </Show>
         {move || st.info.get().map(|w| view! { <market::Info what=w /> })}
+        <tour::TourHost />
     }
 }
 

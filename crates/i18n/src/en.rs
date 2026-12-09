@@ -672,6 +672,57 @@ pub static EN: &[(&str, &str)] = &[
     ("Der Deck-Dienst startet nicht.", "The deck service does not start."),
     ("Details stehen im Log: {}", "Details are in the log: {}"),
     ("D200-Firmware", "D200 firmware"),
+    // studio-ui/src/tour.rs
+    ("Willkommen bei Deck Studio", "Welcome to Deck Studio"),
+    (
+        "Eine kurze Tour durch die wichtigsten Stellen, in etwa einer Minute. Du kannst sie jederzeit überspringen und später unter „Über Deck Studio“ wieder starten.",
+        "A short tour of the most important places, about a minute. You can skip it at any time and start it again later under “About Deck Studio”.",
+    ),
+    ("Dein Deck", "Your deck"),
+    (
+        "Die 14 Tasten deiner D200, so angeordnet wie auf dem Gerät. Ein Klick wählt eine Taste, ein Doppelklick löst sie zum Test aus. Ziehst du ein Bild auf eine Taste, wird es ihr Icon.",
+        "The 14 keys of your D200, laid out as on the device. A click selects a key, a double click triggers it as a test. Drag an image onto a key to make it its icon.",
+    ),
+    ("Probier es aus: Klick eine Taste an", "Try it: click a key"),
+    ("Taste einrichten", "Set up a key"),
+    (
+        "Hier stellst du die gewählte Taste ein: Icon, Beschriftung, Stil und die Aktion, die sie auslöst. Die Reiter oben wechseln zu den Einstellungen der Seite und des Profils.",
+        "Here you set up the selected key: icon, label, style and the action it triggers. The tabs at the top switch to the settings of the page and the profile.",
+    ),
+    (
+        "Ein Profil hat mehrere Seiten. Ein Klick wechselt die Seite, auch auf dem Gerät. Ziehen sortiert sie, + legt eine neue an.",
+        "A profile has several pages. A click switches the page, on the device too. Drag to reorder them, + adds a new one.",
+    ),
+    ("Profil und Helligkeit", "Profile and brightness"),
+    (
+        "Oben wählst du das Profil und stellst die Helligkeit des Geräts ein.",
+        "At the top you choose the profile and set the brightness of the device.",
+    ),
+    ("Probier es aus: Verschieb die Helligkeit", "Try it: move the brightness"),
+    (
+        "Plugins für neue Aktionen und Icon-Pakete für deine Tasten, mit einem Klick installiert.",
+        "Plugins for new actions and icon packs for your keys, installed with one click.",
+    ),
+    (
+        "Übernimm deine Profile aus Ulanzi Studio oder importiere eine Profil-Datei.",
+        "Bring over your profiles from Ulanzi Studio or import a profile file.",
+    ),
+    (
+        "Gestalte ein Bild, das sich über alle Tasten zieht, und leg es direkt auf eine Seite.",
+        "Design a picture that spans all keys and put it straight onto a page.",
+    ),
+    (
+        "Verbindung zum Gerät, Firmware, Sprache und die Anleitung. Hier startest du auch diese Tour wieder.",
+        "Device connection, firmware, language and the manual. This is also where you start this tour again.",
+    ),
+    ("Alles bereit", "All set"),
+    ("Das war's. Viel Spaß mit deinem Deck!", "That's it. Have fun with your deck!"),
+    ("Erledigt ✓", "Done ✓"),
+    ("Einführung", "Introduction"),
+    ("Überspringen", "Skip"),
+    ("Tour starten", "Start tour"),
+    ("Los geht's", "Let's go"),
+    ("Weiter", "Next"),
     // studio-ui/src/frame.rs
     ("D200 · verbunden", "D200 · connected"),
     ("D200 · getrennt", "D200 · disconnected"),

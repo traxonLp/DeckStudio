@@ -112,6 +112,7 @@ pub fn Rail() -> impl IntoView {
             <button
                 class="rb"
                 class:on=move || over() == Over::Market
+                id="rbMarket"
                 aria-label="Marketplace"
                 on:click=move |_| {
                     st.info.set(None);
@@ -134,13 +135,14 @@ pub fn Rail() -> impl IntoView {
                 {svg(r#"<path d="M14 8a5 5 0 1 0-1.5 3.6"/><path d="M14 3v5h-5"/>"#)}
                 <span class="dot" class:hidden=move || st.upd_n.get() == 0></span>
             </button>
-            <button class="rb" class:on=move || over() == Over::Import aria-label=tr("Importieren") on:click=move |e| toggle_fly(st, Over::Import, &e)>
+            <button id="rbImport" class="rb" class:on=move || over() == Over::Import aria-label=tr("Importieren") on:click=move |e| toggle_fly(st, Over::Import, &e)>
                 <span class="tip">{tr("Importieren")}</span>
                 {svg(r#"<path d="M9 3v8M5.5 7.5 9 11l3.5-3.5"/><path d="M3 12v3h12v-3"/>"#)}
             </button>
             <button
                 class="rb"
                 class:on=move || st.generator.get() && over() == Over::None
+                id="rbGen"
                 aria-label="Wallpaper-Generator"
                 on:click=move |_| {
                     st.close_all();
@@ -156,7 +158,7 @@ pub fn Rail() -> impl IntoView {
                 {svg(r#"<path d="M3 5h12M3 9h12M3 13h8"/>"#)}
                 <span class="cnt" class:hidden=move || unread() == 0>{move || unread().min(99)}</span>
             </button>
-            <button class="rb" class:on=move || over() == Over::About aria-label=tr("Über Deck Studio") on:click=move |e| toggle_fly(st, Over::About, &e)>
+            <button id="rbAbout" class="rb" class:on=move || over() == Over::About aria-label=tr("Über Deck Studio") on:click=move |e| toggle_fly(st, Over::About, &e)>
                 <span class="tip">{move || if connected() { tr("Über · verbunden") } else { tr("Über · getrennt") }}</span>
                 {svg(r#"<circle cx="9" cy="9" r="6.5"/><path d="M9 8v4.5M9 5.5v.5"/>"#)}
                 <span id="connDot" class:off=move || !connected()></span>
@@ -571,6 +573,7 @@ fn AboutFly() -> impl IntoView {
                     <button on:click=move |_| { let _ = window().open_with_url_and_target("/README_DECK.md", "_blank"); }>{tr("Anleitung")}</button>
                     <button on:click=move |_| api::post_bg("/api/open-data", json!({}))>{tr("Datenordner")}</button>
                     <button on:click=move |_| st.over.set(Over::Upd)>"Updates"</button>
+                    <button on:click=move |_| crate::tour::use_tour().start()>{tr("Tour starten")}</button>
                 </div>
             </div>
         </div>

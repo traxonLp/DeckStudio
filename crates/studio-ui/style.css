@@ -614,3 +614,29 @@ body.boot #deck { animation:frameIn .7s var(--ease) both; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration:.001ms !important; animation-delay:0s !important; animation-iteration-count:1 !important; transition-duration:.001ms !important; }
 }
+
+/* ---------- first-run tour (tour.rs): above flyouts, below modals so a modal opened from a lit part stays usable ---------- */
+.tour { display:contents; } /* not a cell of the body grid */
+.tour .tdim { position:fixed; z-index:9; background:rgba(0,0,0,.8); transition:top .4s var(--ease), left .4s var(--ease), width .4s var(--ease), height .4s var(--ease); animation:fade .3s ease-out both; }
+.tour .tring { position:fixed; z-index:9; border:1px solid #fff; box-shadow:0 0 0 1px rgba(0,0,0,.7), 0 0 26px rgba(255,255,255,.18);
+               transition:top .4s var(--ease), left .4s var(--ease), width .4s var(--ease), height .4s var(--ease); }
+.tour .tring.open { pointer-events:none; }
+.tour .tring::after { content:""; position:absolute; inset:-1px; border:1px solid #fff; animation:ping 1.8s var(--ease) infinite; }
+.tour .tcard { --c:16px; position:fixed; z-index:9; width:340px; --edge:var(--line2); background-color:#0b0b0b; box-shadow:0 18px 60px rgba(0,0,0,.7);
+               transition:top .4s var(--ease), left .4s var(--ease); animation:rv .45s var(--ease) both; }
+.tour .tcard:not(.ready) { opacity:0; transition:none; } /* not visibility: its button takes the focus in that frame */
+.tcard .thd { display:flex; align-items:center; gap:10px; padding:12px 26px 10px 16px; border-bottom:1px solid var(--line); }
+.tcard .num { font:700 9px var(--mono); letter-spacing:.14em; color:var(--muted); }
+.tcard .dots { display:flex; gap:3px; }
+.tcard .dots i { width:8px; height:2px; background:var(--line2); transition:background .25s; }
+.tcard .dots i.on { background:#fff; }
+.tcard .tbody { padding:14px 16px 0; animation:rise .35s var(--ease) both; }
+.tcard h3 { margin:0; font:400 13px/1.35 var(--wide); letter-spacing:.16em; text-transform:uppercase; color:#fff; }
+.tcard p { margin:8px 0 0; line-height:1.7; }
+.tcard .task { margin-top:12px; padding:8px 10px; display:flex; align-items:center; gap:10px; color:#fff; border:1px dashed var(--line2); transition:border-color .2s, background .2s; }
+.tcard .task i { width:6px; height:6px; flex-shrink:0; background:#fff; animation:blink 1.4s steps(2, jump-none) infinite; }
+.tcard .task.done { border-style:solid; border-color:#fff; background:rgba(255,255,255,.08); }
+.tcard .task.done i { animation:none; }
+.tcard .tf { display:flex; align-items:center; gap:8px; padding:12px 14px; margin-top:16px; border-top:1px solid var(--line); }
+.tcard button.skip { --edge:transparent; color:var(--muted); padding-left:4px; padding-right:4px; }
+.tcard button.skip:hover { color:#fff; background-color:transparent; }
