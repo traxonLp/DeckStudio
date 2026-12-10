@@ -14,6 +14,7 @@ mod rail;
 mod select;
 mod store;
 mod tour;
+mod uistate;
 mod updates;
 mod wallpaper;
 
@@ -109,7 +110,12 @@ fn main() {
     {
         let _ = b.class_list().add_1("shell");
     }
-    leptos::mount::mount_to_body(App);
+    // the stored UI state first: the generator and the tour read it while they start (not leptos' spawn_local:
+    // its executor is set up by the mount)
+    wasm_bindgen_futures::spawn_local(async {
+        uistate::load().await;
+        leptos::mount::mount_to_body(App);
+    });
 }
 
 /// Panics go to the browser console (without pulling in another crate).

@@ -340,6 +340,7 @@ fn get(app: &App, path: &str, q: &HashMap<String, String>) -> anyhow::Result<Out
         "/api/updates" => json_out(200, st.updates.get().map(|u| u.get()).unwrap_or(Value::Null)),
         "/api/devlog" => json_out(200, st.devlog(qi("since"))),
         "/api/about" => json_out(200, st.about()),
+        "/api/ui-state" => json_out(200, crate::uistate::list(&st.paths.ui)),
         "/api/iconpacks" => json_out(200, st.iconpacks()),
         "/api/wallpapers" => json_out(200, Value::Array(wp::listing(&st.paths.wallpapers))),
         p if p.starts_with("/plugins/") => {
@@ -515,6 +516,11 @@ fn post(app: &App, path: &str, q: &HashMap<String, String>, body: &[u8]) -> anyh
         }
         "/api/devlog/clear" => {
             st.devlog_clear();
+            json_out(200, json!({"ok": true}))
+        }
+        "/api/ui-state" => {
+            let v = body_json(body)?;
+            crate::uistate::set(&st.paths.ui, v["key"].as_str().unwrap_or(""), v["value"].as_str())?;
             json_out(200, json!({"ok": true}))
         }
         "/api/open-data" => {

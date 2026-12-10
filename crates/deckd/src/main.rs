@@ -27,6 +27,7 @@ mod runtime;
 mod selfupdate;
 mod studio;
 mod tray;
+mod uistate;
 mod updates;
 mod wallpapers;
 mod win;

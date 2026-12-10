@@ -17,6 +17,8 @@ pub struct Paths {
     pub run: PathBuf,
     pub updates: PathBuf,
     pub downloads: PathBuf,
+    /// what the UI keeps between starts (uistate.rs)
+    pub ui: PathBuf,
 }
 
 impl Paths {
@@ -40,6 +42,7 @@ impl Paths {
             run: data.join("run"),
             updates: data.join("updates"),
             downloads: data.join("downloads"),
+            ui: data.join("ui"),
             data,
         }
     }

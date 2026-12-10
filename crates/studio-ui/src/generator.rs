@@ -1,7 +1,7 @@
 //! Wallpaper generator (Phase 5): one picture across the deck, icon and label per key. The tiles come from the
 //! `wallpaper-render` crate, the same code that makes the PNGs for the device, so the preview is exact.
-//! Same controls and storage as the former classic generator (index.html): its state in localStorage ("d200",
-//! "d200-edit", "d200-wpname") carries over.
+//! Same controls as the former classic generator (index.html); its state ("d200", "d200-edit", "d200-wpname") is
+//! kept by deckd (uistate.rs), taken over from the localStorage it used to be in.
 
 use std::sync::Arc;
 
@@ -19,6 +19,7 @@ use crate::api;
 use crate::model::{self, s};
 use crate::select::{Select, opts};
 use crate::store::{Store, use_store};
+use crate::uistate;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Pane {
@@ -83,22 +84,6 @@ pub struct Gen {
 
 pub fn use_gen() -> Gen {
     expect_context::<Gen>()
-}
-
-fn storage() -> Option<web_sys::Storage> {
-    window().local_storage().ok().flatten()
-}
-
-fn ls_get(k: &str) -> Option<String> {
-    storage().and_then(|s| s.get_item(k).ok().flatten())
-}
-
-fn ls_set(k: &str, v: Option<&str>) -> bool {
-    let Some(s) = storage() else { return false };
-    match v {
-        Some(v) => s.set_item(k, v).is_ok(),
-        None => s.remove_item(k).is_ok(),
-    }
 }
 
 /// `.fa-name{--fa:"\f04b"}` rules of fontawesome.min.css / brands.min.css; aliases included, first wins.
@@ -199,7 +184,7 @@ fn paint(i: usize, pm: &Pixmap) {
 
 impl Gen {
     pub fn new() -> Gen {
-        let edit = ls_get("d200-edit").and_then(|e| serde_json::from_str::<Value>(&e).ok()).and_then(|v| {
+        let edit = uistate::get("d200-edit").and_then(|e| serde_json::from_str::<Value>(&e).ok()).and_then(|v| {
             let d = s(&v, "dir").to_string();
             (!d.is_empty()).then(|| (d, s(&v, "name").to_string()))
         });
@@ -216,7 +201,7 @@ impl Gen {
             fonts_ready: RwSignal::new(false),
             icons: RwSignal::new(None),
             edit: RwSignal::new(edit),
-            name: RwSignal::new(ls_get("d200-wpname").unwrap_or_default()),
+            name: RwSignal::new(uistate::get("d200-wpname").unwrap_or_default()),
             target: RwSignal::new("new".into()),
             cache: StoredValue::new(Cache::default()),
             pending: StoredValue::new(false),
@@ -230,12 +215,12 @@ impl Gen {
 
     pub fn set_edit(&self, e: Option<(String, String)>) {
         let v = e.as_ref().map(|(d, n)| json!({"dir": d, "name": n}).to_string());
-        ls_set("d200-edit", v.as_deref());
+        uistate::set("d200-edit", v);
         self.edit.set(e);
     }
 
     pub fn set_name(&self, n: &str) {
-        ls_set("d200-wpname", Some(n));
+        uistate::set("d200-wpname", Some(n.to_string()));
         self.name.set(n.to_string());
     }
 
@@ -276,7 +261,7 @@ impl Gen {
             self.icons.set(Some(Arc::new(Icons { solid, brands })));
         });
         spawn_local(async move {
-            if let Some(p) = ls_get("d200").and_then(|j| Project::parse(&j)) {
+            if let Some(p) = uistate::get("d200").and_then(|j| Project::parse(&j)) {
                 // an edit from the library may have come first
                 if !self.restored.get_untracked() {
                     self.restore(st, p).await;
@@ -468,7 +453,7 @@ impl Gen {
         });
     }
 
-    /// Keep the state in the browser (like the classic generator), without the picture if it does not fit.
+    /// Keep the state for the next start (deckd, uistate.rs), picture included.
     fn autosave(self) {
         let n = self.save_gen.get_value() + 1;
         self.save_gen.set_value(n);
@@ -477,9 +462,7 @@ impl Gen {
                 if self.save_gen.get_value() != n {
                     return;
                 }
-                if !ls_set("d200", Some(&self.snapshot(true).to_json(true).to_string())) {
-                    ls_set("d200", Some(&self.snapshot(false).to_json(false).to_string()));
-                }
+                uistate::set("d200", Some(self.snapshot(true).to_json(true).to_string()));
             },
             std::time::Duration::from_millis(400),
         );

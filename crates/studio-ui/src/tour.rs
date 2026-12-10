@@ -1,5 +1,5 @@
 //! First-run tour: a spotlight on one part of the app at a time with a short text; two steps ask the user to
-//! try something (pick a key, move the brightness). Shown once (localStorage, marked when it starts, so closing
+//! try something (pick a key, move the brightness). Shown once (uistate.rs, marked when it starts, so closing
 //! the app midway does not bring it back), skippable at every step, and started again from "Über Deck Studio".
 //! The keyboard stays in the tour: focus on the main button, Tab only through the card and the lit part.
 
@@ -11,6 +11,7 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
 use crate::store::{Pane, use_store};
+use crate::uistate;
 
 const SEEN: &str = "deckstudio.tour";
 
@@ -132,18 +133,12 @@ fn steps() -> Vec<Step> {
     ]
 }
 
-fn storage() -> Option<web_sys::Storage> {
-    window().local_storage().ok().flatten()
-}
-
 fn seen() -> bool {
-    storage().and_then(|s| s.get_item(SEEN).ok().flatten()).is_some()
+    uistate::get(SEEN).is_some()
 }
 
 fn set_seen() {
-    if let Some(s) = storage() {
-        let _ = s.set_item(SEEN, "1");
-    }
+    uistate::set(SEEN, Some("1".into()));
 }
 
 fn viewport() -> (f64, f64) {
@@ -193,7 +188,8 @@ pub fn TourHost() -> impl IntoView {
         if asked == Some(true) || !st.ready.get() {
             return asked.unwrap_or(false);
         }
-        if !seen() {
+        // without the stored state (deckd did not answer) it would come at every start
+        if uistate::loaded() && !seen() {
             set_timeout(
                 move || {
                     if tour.step.get_untracked().is_none() {
