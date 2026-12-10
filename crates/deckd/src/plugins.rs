@@ -151,6 +151,9 @@ struct Inner {
     active: HashSet<String>,
     tries: HashMap<String, u32>,
     globals: Map<String, Value>,
+    /// plugins the user uninstalled: not loaded from any folder (a copy in Ulanzi Studio's folder stays hidden,
+    /// and the update check does not bring it back) until installed again
+    removed: HashSet<String>,
     /// action UUID -> actionid of the property inspector page the UI loaded last
     pi_hint: HashMap<String, String>,
 }
@@ -169,6 +172,7 @@ pub struct PluginHost {
     job: Option<win::KillOnCloseJob>,
     img_cache: Mutex<HashMap<(PathBuf, String), PngCache>>,
     globals_path: PathBuf,
+    removed_path: PathBuf,
     logdir: PathBuf,
     edge_profile: PathBuf,
     install_root: PathBuf,
@@ -179,17 +183,23 @@ impl PluginHost {
         let data = &st.paths.data;
         let globals_path = data.join("plugin_globals.json");
         let globals = read_json(&globals_path).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default();
+        let removed_path = data.join("plugins_removed.json");
+        let removed = read_json(&removed_path)
+            .ok()
+            .and_then(|v| v.as_array().map(|a| a.iter().filter_map(|u| u.as_str().map(str::to_string)).collect()))
+            .unwrap_or_default();
         let host = Arc::new(PluginHost {
             st: Arc::downgrade(st),
             dirs: vec![st.paths.plugins.clone(), ulanzi_plugins_dir()],
             http_port,
             port,
-            inner: Mutex::new(Inner { globals, ..Default::default() }),
+            inner: Mutex::new(Inner { globals, removed, ..Default::default() }),
             conns: Mutex::new(HashMap::new()),
             next_conn: AtomicU64::new(1),
             job: win::KillOnCloseJob::new(),
             img_cache: Mutex::new(HashMap::new()),
             globals_path,
+            removed_path,
             logdir: st.paths.logs.clone(),
             edge_profile: data.join("edge-profile"),
             install_root: st.paths.plugins.clone(),
@@ -219,7 +229,11 @@ impl PluginHost {
                     continue;
                 }
                 match Plugin::load(&path) {
-                    Ok(p) if !p.code.is_empty() && !inner.plugins.contains_key(&p.uuid) => {
+                    Ok(p)
+                        if !p.code.is_empty()
+                            && !inner.plugins.contains_key(&p.uuid)
+                            && !inner.removed.contains(&p.uuid) =>
+                    {
                         for a in p.actions.keys() {
                             inner.by_action.insert(a.clone(), p.uuid.clone());
                         }
@@ -457,6 +471,9 @@ impl PluginHost {
             }
             inner.tries.remove(&u);
             inner.plugins.insert(u.clone(), p);
+            if inner.removed.remove(&u) {
+                self.save_removed(&inner.removed);
+            }
         }
         self.img_cache.lock().clear();
         self.launch(&u);
@@ -464,7 +481,7 @@ impl PluginHost {
     }
 
     /// Uninstall a plugin Deck Studio installed: stop it and delete its folder. A copy in Ulanzi Studio's
-    /// folder (if any) takes its place again. Returns the plugin's name.
+    /// folder (if any) is left alone but no longer loaded (`removed`). Returns the plugin's name.
     pub fn uninstall(&self, uuid: &str) -> anyhow::Result<String> {
         let (dir, name) = {
             let inner = self.inner.lock();
@@ -497,13 +514,19 @@ impl PluginHost {
                 }
             }
             inner.tries.remove(uuid);
+            inner.removed.insert(uuid.to_string());
+            self.save_removed(&inner.removed);
         }
         self.img_cache.lock().clear();
-        self.scan();
-        if self.inner.lock().plugins.contains_key(uuid) {
-            self.launch(uuid);
-        }
         Ok(name)
+    }
+
+    fn save_removed(&self, removed: &HashSet<String>) {
+        let mut v: Vec<&String> = removed.iter().collect();
+        v.sort();
+        if let Err(e) = crate::config::write_atomic(&self.removed_path, json!(v).to_string().as_bytes(), false) {
+            self.log(&format!("plugins_removed.json: {e}"));
+        }
     }
 
     // ---------- sending ----------
