@@ -189,7 +189,7 @@ pub fn Select(
     view! {
         <button
             type="button"
-            class="sel"
+            class="dropdown"
             class:open=move || open.get()
             id=id
             style=style
