@@ -483,7 +483,7 @@ dependencies = [
 
 [[package]]
 name = "brand"
-version = "2.5.0"
+version = "2.5.1"
 dependencies = [
  "resvg",
  "tiny-skia 0.11.4",
@@ -990,7 +990,7 @@ dependencies = [
 
 [[package]]
 name = "d200-hid"
-version = "2.5.0"
+version = "2.5.1"
 dependencies = [
  "chrono",
  "d200-proto",
@@ -1001,7 +1001,7 @@ dependencies = [
 
 [[package]]
 name = "d200-proto"
-version = "2.5.0"
+version = "2.5.1"
 dependencies = [
  "crc32fast",
  "fastrand",
@@ -1072,7 +1072,7 @@ dependencies = [
 
 [[package]]
 name = "deckd"
-version = "2.5.0"
+version = "2.5.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -2276,7 +2276,7 @@ dependencies = [
 
 [[package]]
 name = "i18n"
-version = "2.5.0"
+version = "2.5.1"
 
 [[package]]
 name = "iana-time-zone"
@@ -5098,7 +5098,7 @@ dependencies = [
 
 [[package]]
 name = "setup"
-version = "2.5.0"
+version = "2.5.1"
 dependencies = [
  "embed-resource",
  "resvg",
@@ -5349,7 +5349,7 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
 name = "studio"
-version = "2.5.0"
+version = "2.5.1"
 dependencies = [
  "i18n",
  "open",
@@ -5363,7 +5363,7 @@ dependencies = [
 
 [[package]]
 name = "studio-ui"
-version = "2.5.0"
+version = "2.5.1"
 dependencies = [
  "futures",
  "gloo-net",
@@ -6579,7 +6579,7 @@ dependencies = [
 
 [[package]]
 name = "wallpaper-render"
-version = "2.5.0"
+version = "2.5.1"
 dependencies = [
  "crc32fast",
  "rustybuzz",
