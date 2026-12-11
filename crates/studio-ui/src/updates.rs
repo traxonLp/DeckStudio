@@ -73,6 +73,182 @@ fn wait_restart(st: Store, to: String) {
     });
 }
 
+/// Where a Deck Studio update stands: step (0 download, 1 verify, 2 install, 3 restart) and whether it failed
+/// there. deckd checks the signature right after the download, still in "loading"; `down`: deckd is gone,
+/// so the installer has stopped it and the new version is on its way.
+fn run_step(job: &Value, down: bool) -> (usize, bool) {
+    let (done, total) = (job["done"].as_f64().unwrap_or(0.0), job["total"].as_f64().unwrap_or(0.0));
+    let at = |state: &str, down: bool| match state {
+        "loading" | "" => usize::from(total > 0.0 && done >= total),
+        "installing" => 2,
+        _ if down => 3,
+        _ => 2,
+    };
+    match s(job, "state") {
+        "error" => (at(s(job, "failed"), false), true),
+        state => (at(state, down), false),
+    }
+}
+
+/// The screen while Deck Studio updates itself: four steps, progress, what happens to the D200. Built once
+/// and updated in place (the dialog polls every second; a rebuild would restart the animations).
+fn run_view(
+    st: Store,
+    u: RwSignal<Value>,
+    hide_err: RwSignal<bool>,
+    retry: impl Fn() + Copy + Send + Sync + 'static,
+    close: impl Fn() + Copy + Send + Sync + 'static,
+) -> AnyView {
+    let job = Memo::new(move |_| u.with(|v| v["app"]["job"].clone()));
+    let pos = Memo::new(move |_| run_step(&job.get(), st.conn.with(|c| c.down)));
+    let failed = move || pos.get().1;
+    let (from, repo) = u.with_untracked(|v| (s(&v["app"], "current").to_string(), s(&v["app"], "repo").to_string()));
+    let to = move || format!("v{}", job.with(|j| s(j, "to").to_string()));
+    let prog = Memo::new({
+        let from = from.clone();
+        move |_| {
+            let (done, total) = job.with(|j| (j["done"].as_f64().unwrap_or(0.0), j["total"].as_f64().unwrap_or(0.0)));
+            match pos.get() {
+                (_, true) => (trf!("Nichts installiert – v{} läuft weiter", from), String::new(), 100.0, false),
+                (0, _) => {
+                    let p = if total > 0.0 { (done / total * 100.0).min(100.0) } else { 0.0 };
+                    let size = if total > 0.0 { format!("{} / {}", kb(done), kb(total)) } else { kb(done) };
+                    (size, format!("{p:.0} %"), p, false)
+                }
+                (1, _) => (tr("Download fertig · Signatur wird geprüft").into(), "100 %".into(), 100.0, false),
+                (2, _) => (tr("Setup läuft – Deck Studio wird kurz beendet").into(), String::new(), 100.0, true),
+                _ => (tr("Warte, bis Deck Studio wieder antwortet …").into(), String::new(), 100.0, true),
+            }
+        }
+    });
+    let steps = [
+        (tr("Herunterladen"), trf!("DeckStudio-Setup.exe von github.com/{}", repo)),
+        (tr("Prüfen"), tr("SHA-256 von GitHub und Signatur des Installers").into()),
+        (tr("Installieren"), tr("Das Setup ersetzt die Programmdateien, kein Klick nötig").into()),
+        (tr("Neu starten"), tr("Deck Studio und das D200 verbinden sich neu").into()),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (name, detail))| {
+        let kind = move || match pos.get() {
+            (at, _) if i < at => "done",
+            (at, true) if i == at => "err",
+            (at, false) if i == at => "on",
+            _ => "todo",
+        };
+        view! {
+            <div class=move || format!("stp {}", kind())>
+                <div class="no">
+                    {move || if kind() == "done" {
+                        view! { <i class="fa-solid fa-check"></i> }.into_any()
+                    } else {
+                        format!("{:02}", i + 1).into_any()
+                    }}
+                </div>
+                <div style="min-width:0">
+                    <div class="t">{name}</div>
+                    <div class="d">{detail}</div>
+                </div>
+                <span class="s">
+                    {move || match kind() {
+                        "done" => "OK",
+                        "on" => tr("läuft"),
+                        "err" => tr("Fehler"),
+                        _ => tr("wartet"),
+                    }}
+                </span>
+            </div>
+        }
+    })
+    .collect_view();
+    // 0: can be hidden (download, check), 1: nothing to press (deckd is about to stop), 2: failed
+    let buttons = Memo::new(move |_| match pos.get() {
+        (_, true) => 2,
+        (at, _) if at < 2 => 0,
+        _ => 1,
+    });
+    view! {
+        <div class="run">
+            <div class="hd">
+                <div class="ico" class:err=failed>
+                    {move || if failed() {
+                        view! { <i class="fa-solid fa-triangle-exclamation"></i> }.into_any()
+                    } else {
+                        view! { <i class="fa-solid fa-circle-notch spin"></i> }.into_any()
+                    }}
+                </div>
+                <div style="flex:1;min-width:0">
+                    <div class="au" style="margin:0 0 6px">{tr("System-Update")}</div>
+                    <div class="nm" class:warn=failed>
+                        {move || match pos.get() {
+                            (_, true) => tr("Update gestoppt"),
+                            (3, _) => tr("Neustart"),
+                            _ => tr("Update läuft"),
+                        }}
+                    </div>
+                    <div class="vers">
+                        "Deck Studio " <span class="was">{format!("v{from}")}</span> " → " <b class="new">{to}</b>
+                    </div>
+                </div>
+                <span class="pill" class:err=failed>
+                    {move || match pos.get() {
+                        (_, true) => tr("Fehler").to_string(),
+                        (at, _) => trf!("Schritt {} von 4", at + 1),
+                    }}
+                </span>
+            </div>
+            <div class="sec" style="padding-top:16px">
+                <h4><span class="t">{tr("Ablauf")}</span></h4>
+                {steps}
+                <div class="prog">
+                    <span>{move || prog.get().0}</span>
+                    <b>{move || prog.get().1}</b>
+                </div>
+                <div class="bar2" class:err=failed>
+                    <i class:tick=move || prog.get().3 style=move || format!("width:{}%", prog.get().2)></i>
+                </div>
+                <Show when=failed>
+                    <div class="errbox">{move || job.with(|j| s(j, "error").to_string())}</div>
+                </Show>
+                <div class="notes note">
+                    {trf!(
+                        "Das D200 ist während der Installation ein paar Sekunden getrennt. Profile, Bilder und Plugins bleiben unberührt. Startet die neue Version nicht sauber, geht Deck Studio nach Möglichkeit von selbst auf v{} zurück.",
+                        from
+                    )}
+                </div>
+            </div>
+            <div class="ft">
+                <span class="note grow">
+                    {move || match pos.get() {
+                        (_, true) => tr("Details stehen im Log."),
+                        (0 | 1, _) => tr("Läuft im Hintergrund weiter, auch wenn du das Fenster ausblendest."),
+                        (2, _) => tr("Das Setup-Fenster zeigt den Fortschritt. Bitte nichts schließen."),
+                        _ => tr("Die Seite lädt von selbst neu, sobald Deck Studio antwortet."),
+                    }}
+                </span>
+                {move || match buttons.get() {
+                    0 => view! { <button on:click=move |_| close()>{tr("Ausblenden")}</button> }.into_any(),
+                    2 => view! {
+                        <button on:click=move |_| hide_err.set(true)>{tr("Schließen")}</button>
+                        <button
+                            class="primary"
+                            on:click=move |_| {
+                                hide_err.set(false);
+                                retry();
+                            }
+                        >
+                            {tr("Erneut versuchen")}
+                        </button>
+                    }
+                    .into_any(),
+                    _ => ().into_any(),
+                }}
+            </div>
+        </div>
+    }
+    .into_any()
+}
+
 #[component]
 pub fn Updates() -> impl IntoView {
     let st = use_store();
@@ -85,9 +261,15 @@ pub fn Updates() -> impl IntoView {
             if s(&r["app"]["job"], "state") == "restarting" {
                 wait_restart(st, s(&r["app"]["job"], "to").to_string());
             }
-            u.try_set(r);
+            // polled every second: rebuild the dialog only when something changed
+            if u.try_with_untracked(|v| *v != r) == Some(true) {
+                u.try_set(r);
+            }
         }
     };
+    // the body is rebuilt on every change (download progress …): the confirm steps live out here
+    let (arm_app, arm_back, arm_studio, arm_fw) =
+        (RwSignal::new(false), RwSignal::new(false), RwSignal::new(false), RwSignal::new(false));
     {
         // while open: refresh every second (checks, downloads and installs report progress here)
         let alive = alive.clone();
@@ -144,7 +326,19 @@ pub fn Updates() -> impl IntoView {
             st.load_plugins().await;
         });
     };
+    // a Deck Studio update runs (or failed and was not closed yet): it gets the whole dialog
+    let hide_err = RwSignal::new(false);
+    let running = Memo::new(move |_| {
+        u.with(|v| match s(&v["app"]["job"], "state") {
+            "loading" | "installing" | "restarting" => true,
+            "error" => !hide_err.get(),
+            _ => false,
+        })
+    });
     let body = move || {
+        if running.get() {
+            return run_view(st, u, hide_err, move || run("/api/updates/app"), close);
+        }
         let v = u.get();
         if v.is_null() || v["checked"].as_f64().unwrap_or(0.0) == 0.0 {
             return view! {
@@ -271,6 +465,7 @@ pub fn Updates() -> impl IntoView {
                         confirm=tr("Installieren & neu starten?")
                         class="primary"
                         disabled=Signal::derive(move || a_busy || !has_asset)
+                        armed=arm_app
                         on=move || run("/api/updates/app")
                     />
                 </div>
@@ -314,6 +509,7 @@ pub fn Updates() -> impl IntoView {
                         confirm=tr("Zurück & neu starten?")
                         icon="clock-rotate-left"
                         class=""
+                        armed=arm_back
                         on=move || run("/api/updates/app/rollback")
                     />
                 </div>
@@ -405,6 +601,7 @@ pub fn Updates() -> impl IntoView {
                         confirm=tr("Herunterladen & starten?")
                         class="primary"
                         disabled=Signal::derive(move || loading)
+                        armed=arm_studio
                         on=move || run("/api/updates/studio")
                     />
                 </div>
@@ -499,6 +696,7 @@ pub fn Updates() -> impl IntoView {
                         icon="microchip"
                         class=""
                         disabled=Signal::derive(move || !has_studio)
+                        armed=arm_fw
                         on=move || {
                             spawn_local(async move {
                                 match api::post("/api/updates/firmware", &json!({})).await {

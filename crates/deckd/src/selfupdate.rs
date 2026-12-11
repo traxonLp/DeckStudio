@@ -291,6 +291,7 @@ impl SelfUpdater {
             if let Err(e) = r {
                 tracing::error!("Deck-Studio-Update fehlgeschlagen: {e}");
                 let mut j = job.lock();
+                j["failed"] = j["state"].take(); // the step that went wrong, for the update screen
                 j["state"] = json!("error");
                 j["error"] = json!(e.to_string());
             }

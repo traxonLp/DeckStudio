@@ -40,9 +40,13 @@ pub fn ConfirmButton(
     /// CSS class, "danger" if not given
     #[prop(optional)]
     class: Option<&'static str>,
+    /// Pass one owned by the parent when the button sits in a view that is rebuilt while armed
+    /// (otherwise the confirmation step is lost with every rebuild).
+    #[prop(optional)]
+    armed: Option<RwSignal<bool>>,
     on: impl Fn() + 'static,
 ) -> impl IntoView {
-    let armed = RwSignal::new(false);
+    let armed = armed.unwrap_or_else(|| RwSignal::new(false));
     view! {
         <button
             class=class.unwrap_or("danger")
@@ -54,7 +58,7 @@ pub fn ConfirmButton(
                     on();
                 } else {
                     armed.set(true);
-                    set_timeout(move || armed.set(false), std::time::Duration::from_secs(3));
+                    set_timeout(move || _ = armed.try_set(false), std::time::Duration::from_secs(3));
                 }
             }
         >
