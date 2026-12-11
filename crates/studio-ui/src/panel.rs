@@ -12,6 +12,24 @@ use crate::model::{self, WIDE, s};
 use crate::select::{Select, opts};
 use crate::store::{Pane, Store, use_store};
 
+/// Back to the key's wallpaper tile (`wall`), or no image without one.
+fn restore_wall(k: &mut Value) {
+    match k.get("wall").and_then(Value::as_str).filter(|w| !w.is_empty()).map(str::to_string) {
+        Some(w) => k["icon"] = json!(w),
+        None => {
+            k.as_object_mut().map(|o| o.remove("icon"));
+        }
+    }
+}
+
+/// "Entfernen": an own image gives way to the wallpaper tile; the tile itself is removed for good.
+fn remove_icon(k: &mut Value) {
+    if k.get("icon") == k.get("wall") {
+        k.as_object_mut().map(|o| o.remove("wall"));
+    }
+    restore_wall(k);
+}
+
 /// Two clicks to confirm (embedded webviews often swallow window.confirm).
 #[component]
 pub fn ConfirmButton(
@@ -250,10 +268,9 @@ fn KeyPane() -> impl IntoView {
             edit_key(st, |k| {
                 k["action"] =
                     json!({"type": "plugin", "plugin": au, "name": name, "actionid": model::uuid(), "param": {}});
-                if let Some(o) = k.as_object_mut() {
-                    o.remove("icon");
-                    o.remove("icons");
-                }
+                // an own image would hide the plugin's look; the wallpaper tile stays (the plugin draws over it)
+                restore_wall(k);
+                k.as_object_mut().map(|o| o.remove("icons"));
             });
             spawn_local(async move { st.save_now().await });
             return;
@@ -303,7 +320,7 @@ fn KeyPane() -> impl IntoView {
                             </a>
                             <a class="lnk" on:click=move |_| st.over.set(crate::store::Over::Packs)>{tr("Icon-Paket")}</a>
                             <Show when=move || !s(&v.get(), "icon").is_empty()>
-                                <a class="lnk" on:click=move |_| edit_key(st, |k| { k.as_object_mut().map(|o| o.remove("icon")); })>
+                                <a class="lnk" on:click=move |_| edit_key(st, remove_icon)>
                                     {tr("Entfernen")}
                                 </a>
                             </Show>

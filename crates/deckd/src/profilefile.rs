@@ -60,11 +60,11 @@ fn page_actions(page: &mut Value, mut keep: impl FnMut(&mut Value) -> bool) {
     }
 }
 
-/// Icon file names of a key (`icon`, and `icons` for plugin states).
+/// Icon file names of a key (`icon`, `wall` for its wallpaper tile, and `icons` for plugin states).
 fn key_icons(k: &Value) -> impl Iterator<Item = &str> {
-    let one = k.get("icon").and_then(Value::as_str);
+    let one = ["icon", "wall"].into_iter().filter_map(|f| k.get(f).and_then(Value::as_str));
     let many = k.get("icons").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
-    one.into_iter().chain(many).filter(|n| !n.is_empty())
+    one.chain(many).filter(|n| !n.is_empty())
 }
 
 /// A file name in icons/ as the importer and save_icon write them: no folders, a short extension.
@@ -307,14 +307,16 @@ pub fn import(
         });
         for k in page["keys"].as_object_mut().into_iter().flatten().map(|(_, v)| v) {
             let Some(k) = k.as_object_mut() else { continue };
-            match k.get("icon").and_then(Value::as_str).map(|n| icon_map.get(n)) {
-                Some(Some(new)) => {
-                    k.insert("icon".into(), json!(new));
+            for f in ["icon", "wall"] {
+                match k.get(f).and_then(Value::as_str).map(|n| icon_map.get(n)) {
+                    Some(Some(new)) => {
+                        k.insert(f.into(), json!(new));
+                    }
+                    Some(None) => {
+                        k.remove(f);
+                    }
+                    None => {}
                 }
-                Some(None) => {
-                    k.remove("icon");
-                }
-                None => {}
             }
             if let Some(list) = k.get_mut("icons").and_then(Value::as_array_mut) {
                 for v in list.iter_mut() {

@@ -640,37 +640,46 @@ impl PluginHost {
 
     /// `fixed`: the key keeps the plugin's base look; its state and images (setState/setImage) are ignored.
     pub fn appearance(&self, a: &Value, fixed: bool) -> Appearance {
-        let (png, text, state, img) = {
+        let (mut png, text, mut state, img, base) = {
             let inner = self.inner.lock();
             let mut inst = inner.inst.get(sget(a, "actionid")).cloned().unwrap_or_default();
             if fixed {
                 inst.state = 0;
                 inst.png = None;
             }
-            let mut img = None;
-            if inst.png.is_none()
-                && let Some(p) = inner.by_action.get(sget(a, "plugin")).and_then(|u| inner.plugins.get(u))
-            {
+            // the manifest image of a state
+            let look = |state: i64| {
+                let p = inner.by_action.get(sget(a, "plugin")).and_then(|u| inner.plugins.get(u))?;
                 let act = p.actions.get(sget(a, "plugin")).cloned().unwrap_or_else(|| json!({}));
                 let states = act["States"].as_array().cloned().unwrap_or_default();
                 let st = if states.is_empty() {
                     json!({})
                 } else {
-                    states[(inst.state.max(0) as usize).min(states.len() - 1)].clone()
+                    states[(state.max(0) as usize).min(states.len() - 1)].clone()
                 };
-                let src = [sget(&st, "Image"), sget(&act, "Icon")].into_iter().find(|s| !s.is_empty());
-                img = src.map(|s| (p.dir.clone(), s.to_string()));
-            }
-            (inst.png, inst.text, inst.state, img)
+                let src = [sget(&st, "Image"), sget(&act, "Icon")].into_iter().find(|s| !s.is_empty())?;
+                Some((p.dir.clone(), src.to_string()))
+            };
+            let img = if inst.png.is_none() { look(inst.state) } else { None };
+            let base = if inst.png.is_some() { look(0) } else { None };
+            (inst.png, inst.text, inst.state, img, base)
         };
-        let default = img.and_then(|ck| {
+        let render = |ck: (PathBuf, String)| {
             if let Some(v) = self.img_cache.lock().get(&ck) {
                 return v.clone();
             }
             let v = images::render_image_str(&ck.1, Some(&ck.0), images::ICON);
             self.img_cache.lock().insert(ck, v.clone());
             v
-        });
+        };
+        let mut default = img.and_then(render);
+        // a toggle that switches back by setting its base image (setImage instead of setState) shows no image
+        // of its own: the key gets its own picture back (e.g. the wallpaper tile), as after setState 0
+        if let Some(b) = base.and_then(render).filter(|b| png.as_ref() == Some(b)) {
+            png = None;
+            state = 0;
+            default = Some(b);
+        }
         Appearance { png, text, state, default }
     }
 

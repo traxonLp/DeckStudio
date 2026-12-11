@@ -1152,6 +1152,8 @@ impl Studio {
             let keys = page["keys"].as_object_mut().expect("keys object");
             let k = keys.entry(kname(c, r)).or_insert_with(|| json!({}));
             k["icon"] = json!(fname);
+            // the tile stays remembered: a plugin or an own image on the key does not lose it for good
+            k["wall"] = json!(fname);
             if (c, r) == SMALL_WINDOW {
                 k["action"] = json!({"type": "smallwindow", "mode": SMALL_BACKGROUND});
             }
@@ -1198,14 +1200,19 @@ impl Studio {
                 let f = (c, r);
                 let kn = kname(c, r);
                 let mut k = pg["keys"].get(&kn).cloned().filter(Value::is_object).unwrap_or_else(|| json!({}));
-                let cur = k.get("icon").and_then(Value::as_str).map(str::to_string);
-                if cur.as_ref() != old.get(&f) || old.get(&f) == new.get(&f) {
-                    continue; // changed by hand since, or tile unchanged
+                if old.get(&f) == new.get(&f) {
+                    continue; // tile unchanged
                 }
-                match new.get(&f) {
-                    Some(x) => k["icon"] = json!(x),
-                    None => {
-                        k.as_object_mut().map(|o| o.remove("icon"));
+                // image and remembered tile each only where still the old tile (not changed or removed by hand)
+                for field in ["icon", "wall"] {
+                    if k.get(field).and_then(Value::as_str) != old.get(&f).map(String::as_str) {
+                        continue;
+                    }
+                    match new.get(&f) {
+                        Some(x) => k[field] = json!(x),
+                        None => {
+                            k.as_object_mut().map(|o| o.remove(field));
+                        }
                     }
                 }
                 pg["keys"][&kn] = k;
