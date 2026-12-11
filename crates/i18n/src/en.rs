@@ -441,6 +441,7 @@ pub static EN: &[(&str, &str)] = &[
     ("Aktionen ({})", "Actions ({})"),
     ("Fehler: ", "Error: "),
     ("Marketplace nicht erreichbar: ", "Marketplace not reachable: "),
+    ("nicht im Marketplace", "not in the Marketplace"),
     ("Plugin", "Plugin"),
     ("Wallpaper: {}", "Wallpaper: {}"),
     ("Wallpaper „{}“ auf {} gelegt", "Wallpaper “{}” put on {}"),

@@ -153,6 +153,31 @@ pub fn Market() -> impl IntoView {
             v
         })
     });
+    // every installed plugin (Ulanzi Studio's too), with its marketplace item when there is one
+    let mine = Memo::new(move |_| {
+        let ql = q.get().to_lowercase();
+        let list = st.plugins.with(|p| p["plugins"].as_array().cloned().unwrap_or_default());
+        let mut v: Vec<(Value, Value)> = st.market.with(|m| {
+            let items = m["items"].as_array();
+            list.into_iter()
+                .map(|pl| {
+                    let mk = items
+                        .and_then(|a| a.iter().find(|x| s(x, "kind") == "plugin" && s(x, "uuid") == s(&pl, "uuid")))
+                        .cloned()
+                        .unwrap_or(Value::Null);
+                    (pl, mk)
+                })
+                .filter(|(pl, mk)| {
+                    ql.is_empty()
+                        || format!("{} {} {} {}", s(pl, "name"), s(pl, "author"), s(pl, "uuid"), s(mk, "overview"))
+                            .to_lowercase()
+                            .contains(&ql)
+                })
+                .collect()
+        });
+        v.sort_by_key(|(pl, _)| s(pl, "name").to_lowercase());
+        v
+    });
     let tab = move |k: &'static str, label: &'static str| {
         view! {
             <button class="tab" class:on=move || kind.get() == k on:click=move |_| kind.set(k)>
@@ -219,6 +244,77 @@ pub fn Market() -> impl IntoView {
             </div>
         }
     };
+    let mine_card = move |n: usize, pl: Value, mk: Value| {
+        let icon = if !s(&mk, "icon").is_empty() {
+            s(&mk, "icon").to_string()
+        } else if !s(&pl, "icon").is_empty() {
+            format!("/plugins/{}/{}", api::enc(s(&pl, "folder")), s(&pl, "icon"))
+        } else {
+            String::new()
+        };
+        let have = s(&pl, "version").to_string();
+        let upd = !s(&mk, "version").is_empty() && have != s(&mk, "version");
+        let ver = if have.is_empty() { String::new() } else { format!(" · v{have}") };
+        let origin = if pl["builtin"].as_bool().unwrap_or(false) {
+            "Ulanzi Studio"
+        } else if mk.is_null() {
+            tr("nicht im Marketplace")
+        } else {
+            "Marketplace"
+        };
+        let running = if pl["connected"].as_bool().unwrap_or(false) {
+            tr("läuft, verbunden")
+        } else if pl["running"].as_bool().unwrap_or(false) {
+            tr("läuft, nicht verbunden")
+        } else {
+            tr("gestoppt")
+        };
+        let status = if upd { format!("Update {have} → {}", s(&mk, "version")) } else { String::new() };
+        let uuid = s(&pl, "uuid").to_string();
+        let state: RwSignal<&'static str> = RwSignal::new("");
+        let id = mk["id"].clone();
+        let name = s(&pl, "name").to_string();
+        view! {
+            <div class="card" style=format!("--i:{n}")>
+                <div class="top">
+                    {(!icon.is_empty()).then(|| view! { <img src=icon loading="lazy" referrerpolicy="no-referrer" /> })}
+                    <div>
+                        <div class="nm">{s(&pl, "name").to_string()}</div>
+                        <div class="au">{format!("{}{ver}", s(&pl, "author"))}</div>
+                    </div>
+                </div>
+                <div class="ov">{format!("{origin} · {running}")}</div>
+                <div class="ft">
+                    <span class="ok">{status}</span>
+                    <span class="row">
+                        <button class="i" title="Details" on:click=move |_| st.info.set(Some(InfoWhat::Plugin(uuid.clone())))>
+                            <i class="fa-solid fa-info"></i>
+                        </button>
+                        {upd.then(|| view! {
+                            <button
+                                class="inst"
+                                disabled=move || state.get() == "loading"
+                                on:click=move |_| {
+                                    state.set("loading");
+                                    let (id, name) = (id.clone(), name.clone());
+                                    spawn_local(async move {
+                                        let ok = install(st, id, name).await;
+                                        state.set(if ok { "" } else { "error" });
+                                    });
+                                }
+                            >
+                                {move || match state.get() {
+                                    "loading" => view! { <i class="fa-solid fa-circle-notch spin"></i> {tr(" Lade")} }.into_any(),
+                                    "error" => tr("Fehler").into_any(),
+                                    _ => tr("Aktualisieren").into_any(),
+                                }}
+                            </button>
+                        })}
+                    </span>
+                </div>
+            </div>
+        }
+    };
     view! {
         <Modal class="" on_close=move || st.over.set(Over::None)>
             <div class="bar">
@@ -227,13 +323,24 @@ pub fn Market() -> impl IntoView {
                 {tab("plugin", "Plugins")}
                 {tab("profile", tr("Profile"))}
                 {tab("icons", "Icons")}
+                {tab("installed", tr("Installiert"))}
                 <input placeholder=tr("Suchen …") prop:value=move || q.get() on:input=move |e| q.set(event_target_value(&e)) />
-                <Select
-                    value=sort
-                    options=opts(&[("popular", tr("Beliebt")), ("updated", tr("Neu")), ("name", "Name")])
-                    on_change=move |v: String| sort.set(v)
-                />
-                <button class="icon" title=tr("Katalog neu laden") on:click=move |_| { st.market.set(Value::Null); spawn_local(load_market(st, true)); }>
+                {move || (kind.get() != "installed").then(|| view! {
+                    <Select
+                        value=sort
+                        options=opts(&[("popular", tr("Beliebt")), ("updated", tr("Neu")), ("name", "Name")])
+                        on_change=move |v: String| sort.set(v)
+                    />
+                })}
+                <button
+                    class="icon"
+                    title=tr("Katalog neu laden")
+                    on:click=move |_| {
+                        st.market.set(Value::Null);
+                        spawn_local(load_market(st, true));
+                        spawn_local(async move { st.load_plugins().await });
+                    }
+                >
                     <i class="fa-solid fa-arrows-rotate"></i>
                 </button>
                 <button class="icon" aria-label=tr("Schließen") on:click=move |_| st.over.set(Over::None)>
@@ -242,6 +349,16 @@ pub fn Market() -> impl IntoView {
             </div>
             <div class="body">
                 {move || {
+                    if kind.get() == "installed" {
+                        if st.plugins.with(|p| p["port"].is_null()) {
+                            return view! { <p class="hint">{tr("Plugin-Host läuft nicht")}</p> }.into_any();
+                        }
+                        let v = mine.get();
+                        if v.is_empty() {
+                            return view! { <p class="hint">{tr("Nichts gefunden.")}</p> }.into_any();
+                        }
+                        return v.into_iter().enumerate().map(|(n, (pl, mk))| mine_card(n, pl, mk)).collect_view().into_any();
+                    }
                     if st.market.with(Value::is_null) {
                         return spinner(tr("Lade Katalog …")).into_any();
                     }
