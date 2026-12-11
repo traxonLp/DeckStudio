@@ -38,7 +38,7 @@ fn toggle_fly(st: Store, which: Over, e: &ev::MouseEvent) {
     st.over.set(which);
 }
 
-fn click_input(id: &str) {
+pub fn click_input(id: &str) {
     if let Some(i) = document().get_element_by_id(id).and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok()) {
         i.click();
     }
@@ -69,6 +69,28 @@ pub fn Rail() -> impl IntoView {
         spawn_local(async move {
             st.flush().await;
             match api::post_raw("/api/import/ulanzi", f).await {
+                Ok(r) if r["error"].is_null() && r["name"].is_string() => {
+                    // our own .deckprofile: say what it needs, then show it
+                    st.log(&trf!("Profil „{}“ importiert", s(&r, "name")), false, true, None);
+                    let missing: Vec<&str> =
+                        r["missing_plugins"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                    if !missing.is_empty() {
+                        st.log(&trf!("Fehlende Plugins (im Marketplace): {}", missing.join(", ")), true, true, None);
+                    }
+                    if let Some(n) = r["risky"].as_u64().filter(|n| *n > 0) {
+                        st.log(
+                            &trf!("{} Tasten starten Programme oder Befehle – bitte vor dem Drücken prüfen", n),
+                            true,
+                            true,
+                            None,
+                        );
+                    }
+                    st.reload().await;
+                    if let Some(pid) = r["profiles"][0].as_str() {
+                        st.goto(pid.to_string(), None);
+                    }
+                    return;
+                }
                 Ok(r) if r["error"].is_null() => {
                     let n = r["profiles"].as_array().map_or(0, Vec::len);
                     st.log(&trf!("Profil-Datei übernommen ({})", n), false, true, None);
@@ -164,7 +186,7 @@ pub fn Rail() -> impl IntoView {
                 <span id="connDot" class:off=move || !connected()></span>
             </button>
             // outside the flyouts: they close before the file dialog answers
-            <input type="file" id="fileUlanzi" accept=".ulanziDeckProfile,.zip" class="hidden" on:change=on_ulanzi_file />
+            <input type="file" id="fileUlanzi" accept=".deckprofile,.ulanziDeckProfile,.zip" class="hidden" on:change=on_ulanzi_file />
             <input type="file" id="fileGen" accept=".zip" class="hidden" on:change=on_gen_file />
         </nav>
         <Show when=move || over() == Over::Import>
@@ -233,7 +255,7 @@ fn ImportFly() -> impl IntoView {
                 }
             >
                 <i class="fa-solid fa-box-archive"></i>
-                <span><b>{tr("Profil-Datei")}</b><small>{tr(".ulanziDeckProfile importieren")}</small></span>
+                <span><b>{tr("Profil-Datei")}</b><small>{tr(".deckprofile oder .ulanziDeckProfile importieren")}</small></span>
             </button>
             <button
                 class="mi"

@@ -1090,6 +1090,28 @@ impl Studio {
         Ok(ids)
     }
 
+    /// A profile file: our own `.deckprofile`, else a `.ulanziDeckProfile`.
+    pub fn import_profile_file(self: &Arc<Self>, data: &[u8]) -> anyhow::Result<Value> {
+        if !crate::profilefile::is_deckprofile(data) {
+            return Ok(json!({"profiles": self.import_ulanzi(Some(data))?}));
+        }
+        let mut cfg = self.cfg();
+        let ph = self.plugins();
+        let r = crate::profilefile::import(&mut cfg, data, &self.paths.icons, &self.faces, |a| {
+            ph.is_some_and(|ph| ph.plugin_of(a).is_some())
+        })?;
+        self.set_config(cfg, None, None)?;
+        self.log(&format!("Profil importiert: {}", r.name));
+        Ok(json!({"profiles": [r.profile], "name": r.name, "missing_plugins": r.missing_plugins, "risky": r.risky}))
+    }
+
+    pub fn export_profile(&self, pid: &str) -> anyhow::Result<Vec<u8>> {
+        let ph = self.plugins();
+        crate::profilefile::export(&self.cfg(), pid, &self.paths.icons, &self.faces, |a| {
+            ph.and_then(|ph| ph.plugin_of(a))
+        })
+    }
+
     /// -> (keys set, {"frames", "fps", "kb"} if the picture is animated)
     pub fn import_generator_zip(
         self: &Arc<Self>,

@@ -319,6 +319,9 @@ fn get(app: &App, path: &str, q: &HashMap<String, String>) -> anyhow::Result<Out
             let (page, key) = (q.get("page").map_or("", String::as_str), q.get("key").map_or("3_2", String::as_str));
             bytes_out("application/zip", st.export_face(page, key)?)
         }
+        "/api/profiles/export" => {
+            bytes_out("application/zip", st.export_profile(q.get("profile").map_or("", String::as_str))?)
+        }
         "/api/clock-template.svg" => bytes_out(
             "image/svg+xml",
             crate::clock::default_template(q.get("size").map_or("wide", String::as_str)).as_bytes().to_vec(),
@@ -444,9 +447,10 @@ fn post(app: &App, path: &str, q: &HashMap<String, String>, body: &[u8]) -> anyh
             st.press(&s(&body_json(body)?, "key"));
             json_out(200, json!({"ok": true}))
         }
-        "/api/import/ulanzi" => {
-            json_out(200, json!({"profiles": st.import_ulanzi((!body.is_empty()).then_some(body))?}))
-        }
+        "/api/import/ulanzi" => match body.is_empty() {
+            true => json_out(200, json!({"profiles": st.import_ulanzi(None)?})),
+            false => json_out(200, st.import_profile_file(body)?),
+        },
         "/api/import/generator" => {
             let (n, animated) = st.import_generator_zip(body, qs("page").unwrap_or(""))?;
             json_out(200, json!({"icons": n, "animated": animated}))

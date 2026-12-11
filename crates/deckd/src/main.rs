@@ -23,6 +23,7 @@ mod lang;
 mod market;
 mod paths;
 mod plugins;
+mod profilefile;
 mod runtime;
 mod selfupdate;
 mod studio;

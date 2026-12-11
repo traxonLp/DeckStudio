@@ -1088,6 +1088,19 @@ fn ProfilePane() -> impl IntoView {
         st.goto(pid, None);
         st.toast(tr("Profil angelegt – Namen rechts eintragen"), false, None);
     };
+    let export = move |_| {
+        let (pid, name) = (st.profile.get_untracked(), prof.get_untracked().0);
+        spawn_local(async move {
+            // the file is written from deckd's config: send what is still only here first
+            st.flush().await;
+            match api::get_bytes(&format!("/api/profiles/export?profile={}", api::enc(&pid))).await {
+                Ok(data) => {
+                    api::download(&data, "application/zip", &format!("{}.deckprofile", model::file_stem(&name)))
+                }
+                Err(e) => st.log(&trf!("Export fehlgeschlagen: {}", e), true, true, None),
+            }
+        });
+    };
     let delete = move || {
         let pid = st.profile.get_untracked();
         let name = st.cfg.with_untracked(|c| s(&c["profiles"][&pid], "name").to_string());
@@ -1158,6 +1171,19 @@ fn ProfilePane() -> impl IntoView {
                 </button>
                 <ConfirmButton label=tr("Löschen") confirm=tr("Wirklich löschen?") disabled=Signal::derive(move || prof.get().3 < 2) on=delete />
             </div>
+            <div class="grp">{tr("Datei")}</div>
+            <div class="row">
+                <button on:click=export>
+                    <i class="fa-solid fa-file-export"></i> {tr(" Exportieren")}
+                </button>
+                // the file input and its handler live in the rail's import menu
+                <button on:click=move |_| crate::rail::click_input("fileUlanzi")>
+                    <i class="fa-solid fa-file-import"></i> {tr(" Importieren")}
+                </button>
+            </div>
+            <p class="hint" style="margin:0">
+                {tr("Exportieren speichert das Profil mit Seiten, Bildern und eigenen Anzeigen als .deckprofile. Importieren übernimmt ein Profil aus einer .deckprofile- oder .ulanziDeckProfile-Datei. Plugin-Einstellungen sind enthalten – vor dem Teilen prüfen.")}
+            </p>
             <div class="grp">{tr("Neu")}</div>
             <div class="row">
                 <button on:click=add>

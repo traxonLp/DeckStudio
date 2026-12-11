@@ -310,6 +310,13 @@ impl PluginHost {
             .collect()
     }
 
+    /// (uuid, name) of the installed plugin that brings the action `action_uuid`
+    pub fn plugin_of(&self, action_uuid: &str) -> Option<(String, String)> {
+        let inner = self.inner.lock();
+        let u = inner.by_action.get(action_uuid)?;
+        inner.plugins.get(u).map(|p| (p.uuid.clone(), p.name()))
+    }
+
     pub fn versions(&self) -> Vec<(String, Value)> {
         self.installed().into_iter().map(|(u, v, _, _)| (u, v)).collect()
     }

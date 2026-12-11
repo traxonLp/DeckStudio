@@ -39,6 +39,19 @@ pub fn enc(s: &str) -> String {
     js_sys::encode_uri_component(s).into()
 }
 
+/// GET a file; an error answer of the API comes back as its message.
+pub async fn get_bytes(path: &str) -> Result<Vec<u8>, String> {
+    let r = Request::get(path).send().await.map_err(|e| e.to_string())?;
+    if r.ok() {
+        return r.binary().await.map_err(|e| e.to_string());
+    }
+    let status = r.status();
+    match r.json::<Value>().await {
+        Ok(v) if v["error"].is_string() => Err(v["error"].as_str().unwrap_or_default().to_string()),
+        _ => Err(format!("HTTP {status}")),
+    }
+}
+
 /// GET a text file (None unless 200).
 pub async fn get_text(path: &str) -> Option<String> {
     let r = Request::get(path).send().await.ok()?;

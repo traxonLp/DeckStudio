@@ -3,6 +3,24 @@
 pub static EN: &[(&str, &str)] = &[
     ("Updates · {} offen", "Updates · {} pending"),
     ("Profil-Datei übernommen ({})", "Profile file imported ({})"),
+    ("Profil „{}“ importiert", "Profile “{}” imported"),
+    ("Fehlende Plugins (im Marketplace): {}", "Missing plugins (in the Marketplace): {}"),
+    (
+        "{} Tasten starten Programme oder Befehle – bitte vor dem Drücken prüfen",
+        "{} keys start programs or commands – please check them before pressing",
+    ),
+    ("Datei", "File"),
+    (" Exportieren", " Export"),
+    (" Importieren", " Import"),
+    (
+        "Exportieren speichert das Profil mit Seiten, Bildern und eigenen Anzeigen als .deckprofile. Importieren übernimmt ein Profil aus einer .deckprofile- oder .ulanziDeckProfile-Datei. Plugin-Einstellungen sind enthalten – vor dem Teilen prüfen.",
+        "Export saves the profile with its pages, images and own displays as a .deckprofile. Import adds a profile from a .deckprofile or .ulanziDeckProfile file. Plugin settings are included – check them before sharing.",
+    ),
+    ("Export fehlgeschlagen: {}", "Export failed: {}"),
+    ("Profil nicht gefunden", "Profile not found"),
+    ("Die Datei ist zu groß.", "The file is too large."),
+    ("Die Profil-Datei enthält keine Seite.", "The profile file contains no page."),
+    ("Ungültiger Pfad in der Datei: {}", "Invalid path in the file: {}"),
     ("Import fehlgeschlagen: {}", "Import failed: {}"),
     ("Fehler: {}", "Error: {}"),
     ("{} Profile übernommen", "{} profiles imported"),
@@ -21,7 +39,7 @@ pub static EN: &[(&str, &str)] = &[
     ("Gleichnamige Profile werden überschrieben", "Profiles with the same name are overwritten"),
     ("Alle Profile aus Ulanzi Studio übernehmen", "Import all profiles from Ulanzi Studio"),
     ("Profil-Datei", "Profile file"),
-    (".ulanziDeckProfile importieren", "Import a .ulanziDeckProfile"),
+    (".deckprofile oder .ulanziDeckProfile importieren", "Import a .deckprofile or .ulanziDeckProfile"),
     ("Generator-ZIP", "Generator ZIP"),
     (
         "Auf diese Seite legen und in der Wallpaper-Bibliothek speichern",

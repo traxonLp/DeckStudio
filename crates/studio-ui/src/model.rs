@@ -34,6 +34,13 @@ pub fn s<'a>(v: &'a Value, k: &str) -> &'a str {
     v.get(k).and_then(Value::as_str).unwrap_or("")
 }
 
+/// A name as a file name Windows accepts ("profile" when nothing is left).
+pub fn file_stem(name: &str) -> String {
+    let n: String = name.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect();
+    let n = n.trim().trim_end_matches('.').to_string();
+    if n.is_empty() { "profile".into() } else { n }
+}
+
 pub fn profile_pages(cfg: &Value, pid: &str) -> Vec<String> {
     cfg["profiles"][pid]["pages"]
         .as_array()

@@ -33,7 +33,7 @@ const SETTING_TYPES: [&str; 6] = ["text", "number", "select", "color", "file", "
 
 /// Settings only the user fills in: a path on this computer, a token. No default from the file, never
 /// exported.
-fn personal(def: &Value) -> bool {
+pub fn personal(def: &Value) -> bool {
     matches!(def["type"].as_str(), Some("file" | "secret"))
 }
 
