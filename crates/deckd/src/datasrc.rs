@@ -7,9 +7,15 @@
 //! Safety, because displays are files from others: URLs may only contain `{setting.*}` placeholders (values
 //! the user typed), never data of a source, so nothing read here can be sent anywhere. Local files are only
 //! read from a path the user set. Values are XML-escaped before they go into the SVG.
+//!
+//! Local network: a display reaches devices in the user's own network (router, NAS, Home Assistant,
+//! `localhost`) only if the user allowed it for that display (`Faces::local_allowed`). Otherwise the resolver
+//! drops local addresses and URLs or redirects to a local IP are refused, so neither a host name that points
+//! into the network nor a redirect from a public server gets around it.
 
 use std::collections::HashMap;
 use std::io::Read;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
@@ -452,17 +458,20 @@ impl SourceDef {
             .collect()
     }
 
-    /// URL or path, headers, and the cache key: sources that would fetch the same thing share one entry.
-    fn resolve_all(&self, settings: &Map<String, Value>) -> Result<(String, Headers, String), String> {
+    /// URL or path, headers, and the cache key: sources that would fetch the same thing share one entry
+    /// (`local`: may reach the local network; a display without that permission never shares an entry with one
+    /// that has it).
+    fn resolve_all(&self, settings: &Map<String, Value>, local: bool) -> Result<(String, Headers, String), String> {
         let target = self.resolve(settings)?;
         let headers = self.resolve_headers(settings)?;
+        let net = if local && !self.kind.is_file() { "|lan" } else { "" };
         let key = if headers.is_empty() {
-            format!("{:?}|{target}", self.kind)
+            format!("{:?}{net}|{target}", self.kind)
         } else {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             headers.hash(&mut h);
-            format!("{:?}|{target}|{:016x}", self.kind, h.finish())
+            format!("{:?}{net}|{target}|{:016x}", self.kind, h.finish())
         };
         Ok((target, headers, key))
     }
@@ -538,6 +547,8 @@ struct Entry {
     wanted: Instant,
     /// file sources: modification time of what `data` was read from
     mtime: Option<SystemTime>,
+    /// may reach the local network
+    local: bool,
 }
 
 pub struct Hub {
@@ -545,17 +556,140 @@ pub struct Hub {
     version: AtomicU64,
 }
 
-fn client() -> &'static reqwest::blocking::Client {
-    static C: OnceLock<reqwest::blocking::Client> = OnceLock::new();
-    C.get_or_init(|| {
-        reqwest::blocking::Client::builder()
+// ---------------------------------------------------------------------------------------------------------
+// Local network
+
+/// An address that is not on the internet: loopback, private networks, link-local, carrier-grade NAT (used by
+/// Tailscale and the like), unspecified, broadcast and reserved ranges.
+pub fn is_local_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v) => {
+            let o = v.octets();
+            v.is_loopback()
+                || v.is_private()
+                || v.is_link_local()
+                || v.is_unspecified()
+                || v.is_broadcast()
+                || o[0] == 0
+                || (o[0] == 100 && (o[1] & 0xc0) == 64)
+                || o[0] >= 240
+        }
+        IpAddr::V6(v) => {
+            if let Some(v4) = v.to_ipv4_mapped() {
+                return is_local_ip(IpAddr::V4(v4));
+            }
+            let s0 = v.segments()[0];
+            v.is_loopback() || v.is_unspecified() || (s0 & 0xfe00) == 0xfc00 || (s0 & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// The host of a URL without port and brackets.
+fn bare_host(host: &str) -> &str {
+    if let Some(r) = host.strip_prefix('[') {
+        return r.split(']').next().unwrap_or(r);
+    }
+    match host.rsplit_once(':') {
+        Some((h, port)) if port.chars().all(|c| c.is_ascii_digit()) => h,
+        _ => host,
+    }
+}
+
+/// A host as written in a display (`SourceDef::host`) that is surely in the local network: a local IP, or a
+/// name like `localhost`, `nas`, `pi.local`, `router.lan`, `ha.home.arpa`. Hosts with `{setting.…}` are not
+/// known yet (the fetch decides).
+pub fn is_local_host(host: &str) -> bool {
+    let h = bare_host(host).trim_end_matches('.').to_ascii_lowercase();
+    if h.is_empty() || h.contains(['{', '}']) {
+        return false;
+    }
+    if let Ok(ip) = h.parse::<IpAddr>() {
+        return is_local_ip(ip);
+    }
+    !h.contains('.')
+        || [".localhost", ".local", ".lan", ".home.arpa", ".internal", ".intranet", ".home"]
+            .iter()
+            .any(|s| h.ends_with(s))
+}
+
+/// The error a blocked connection carries, found again in `fetch` for a clear message.
+#[derive(Debug)]
+struct LocalBlocked;
+
+impl std::fmt::Display for LocalBlocked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("local address")
+    }
+}
+
+impl std::error::Error for LocalBlocked {}
+
+fn local_blocked_msg() -> String {
+    i18n::tr("Lokale Adresse – für diese Anzeige nicht freigegeben").into()
+}
+
+/// DNS for displays without the permission: only internet addresses come back.
+struct PublicOnly;
+
+impl reqwest::dns::Resolve for PublicOnly {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let found: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
+            let public: Vec<SocketAddr> = found.iter().copied().filter(|a| !is_local_ip(a.ip())).collect();
+            if public.is_empty() && !found.is_empty() {
+                return Err(Box::new(LocalBlocked) as Box<dyn std::error::Error + Send + Sync>);
+            }
+            Ok(Box::new(public.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+/// A URL with a local IP literal (those skip the resolver).
+fn local_literal(u: &url::Url) -> bool {
+    match u.host() {
+        Some(url::Host::Ipv4(ip)) => is_local_ip(IpAddr::V4(ip)),
+        Some(url::Host::Ipv6(ip)) => is_local_ip(IpAddr::V6(ip)),
+        _ => false,
+    }
+}
+
+fn client(local: bool) -> &'static reqwest::blocking::Client {
+    static LAN: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+    static WAN: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+    let build = |local: bool| {
+        let b = reqwest::blocking::Client::builder()
             .user_agent(concat!("DeckStudio/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(TIMEOUT)
-            .timeout(TIMEOUT)
-            .redirect(reqwest::redirect::Policy::limited(5))
-            .build()
-            .expect("http client")
-    })
+            .timeout(TIMEOUT);
+        let b = if local {
+            b.redirect(reqwest::redirect::Policy::limited(5))
+        } else {
+            b.dns_resolver(std::sync::Arc::new(PublicOnly)).redirect(reqwest::redirect::Policy::custom(|a| {
+                if a.previous().len() >= 5 {
+                    a.error("too many redirects")
+                } else if local_literal(a.url()) {
+                    a.error(LocalBlocked)
+                } else {
+                    a.follow()
+                }
+            }))
+        };
+        b.build().expect("http client")
+    };
+    if local { LAN.get_or_init(|| build(true)) } else { WAN.get_or_init(|| build(false)) }
+}
+
+/// Did a request fail because it would have reached the local network?
+fn is_blocked(e: &reqwest::Error) -> bool {
+    let mut src: Option<&(dyn std::error::Error + 'static)> = Some(e);
+    while let Some(x) = src {
+        if x.is::<LocalBlocked>() {
+            return true;
+        }
+        src = x.source();
+    }
+    false
 }
 
 fn read_limited(r: impl Read) -> Result<Vec<u8>, String> {
@@ -584,6 +718,7 @@ fn fetch(
     target: &str,
     headers: &[(String, String)],
     mtime: Option<SystemTime>,
+    local: bool,
 ) -> Result<Option<(Value, Option<SystemTime>)>, String> {
     if kind.is_file() {
         let meta = std::fs::metadata(target).map_err(|e| i18n::trf!("Datei nicht lesbar ({})", e))?;
@@ -594,12 +729,17 @@ fn fetch(
         let f = std::fs::File::open(target).map_err(|e| i18n::trf!("Datei nicht lesbar ({})", e))?;
         return Ok(Some((decode(kind, &read_limited(f)?)?, m)));
     }
-    let mut req = client().get(target);
+    if !local && url::Url::parse(target).is_ok_and(|u| local_literal(&u)) {
+        return Err(local_blocked_msg());
+    }
+    let mut req = client(local).get(target);
     for (n, v) in headers {
         req = req.header(n.as_str(), v.as_str());
     }
     let r = req.send().map_err(|e| {
-        if e.is_timeout() {
+        if is_blocked(&e) {
+            local_blocked_msg()
+        } else if e.is_timeout() {
             i18n::tr("Zeitüberschreitung").to_string()
         } else {
             i18n::trf!("nicht erreichbar ({})", e.without_url())
@@ -653,12 +793,12 @@ impl Hub {
     }
 
     fn fetch_key(&self, key: &str) {
-        let Some((kind, target, headers, mtime)) =
-            self.map.lock().get(key).map(|e| (e.kind, e.target.clone(), e.headers.clone(), e.mtime))
+        let Some((kind, target, headers, mtime, local)) =
+            self.map.lock().get(key).map(|e| (e.kind, e.target.clone(), e.headers.clone(), e.mtime, e.local))
         else {
             return;
         };
-        let res = fetch(kind, &target, &headers, mtime);
+        let res = fetch(kind, &target, &headers, mtime, local);
         let mut m = self.map.lock();
         let Some(e) = m.get_mut(key) else { return };
         e.busy = false;
@@ -697,13 +837,14 @@ impl Hub {
     }
 
     /// The placeholder values of these sources: `id.field`, plus `id.@ok` (1/0), `id.@age` (minutes since
-    /// the data was fetched) and `id.@error`. Keeps the sources fetched while it is called.
-    pub fn values(&self, defs: &[SourceDef], settings: &Map<String, Value>) -> HashMap<String, Value> {
+    /// the data was fetched) and `id.@error`. Keeps the sources fetched while it is called. `local`: the display
+    /// may reach the local network.
+    pub fn values(&self, defs: &[SourceDef], settings: &Map<String, Value>, local: bool) -> HashMap<String, Value> {
         let mut out = HashMap::new();
         let now = Instant::now();
         let mut m = self.map.lock();
         for d in defs {
-            let (target, headers, key) = match d.resolve_all(settings) {
+            let (target, headers, key) = match d.resolve_all(settings, local) {
                 Ok(t) => t,
                 Err(e) => {
                     out.insert(format!("{}.@ok", d.id), json!(0));
@@ -724,6 +865,7 @@ impl Hub {
                 busy: false,
                 wanted: now,
                 mtime: None,
+                local,
             });
             e.wanted = now;
             // two displays with the same source: the shorter interval wins
@@ -748,12 +890,13 @@ impl Hub {
 
     /// For the editor: the state of these sources with these settings, in their order. Does not keep them
     /// fetched (rendering does).
-    pub fn status_of(&self, defs: &[SourceDef], settings: &Map<String, Value>) -> Vec<Value> {
+    pub fn status_of(&self, defs: &[SourceDef], settings: &Map<String, Value>, local: bool) -> Vec<Value> {
         let m = self.map.lock();
         defs.iter()
             .map(|d| {
-                let base = json!({"id": d.id, "host": d.host(), "file": d.kind.is_file()});
-                let e = d.resolve_all(settings).map(|(_, _, key)| m.get(&key));
+                let host = d.host();
+                let base = json!({"id": d.id, "host": host, "file": d.kind.is_file(), "local": host.is_some_and(is_local_host)});
+                let e = d.resolve_all(settings, local).map(|(_, _, key)| m.get(&key));
                 let mut v = base;
                 match e {
                     Err(err) => v["error"] = json!(err),
@@ -771,11 +914,11 @@ impl Hub {
     }
 
     /// "Jetzt abrufen": fetch these sources on the next tick, whatever their interval says.
-    pub fn refresh(&self, defs: &[SourceDef], settings: &Map<String, Value>) {
+    pub fn refresh(&self, defs: &[SourceDef], settings: &Map<String, Value>, local: bool) {
         let now = Instant::now();
         let mut m = self.map.lock();
         for d in defs {
-            if let Some(e) = d.resolve_all(settings).ok().and_then(|(_, _, key)| m.get_mut(&key)) {
+            if let Some(e) = d.resolve_all(settings, local).ok().and_then(|(_, _, key)| m.get_mut(&key)) {
                 e.next = now;
                 e.fails = 0;
                 e.wanted = now;
@@ -903,12 +1046,12 @@ mod tests {
         set.insert("token".into(), json!("abc def"));
         set.insert("key".into(), json!("k&1"));
         let d = def(json!({"Authorization": "Bearer {setting.token}"})).unwrap();
-        let (url, headers, key) = d.resolve_all(&set).unwrap();
+        let (url, headers, key) = d.resolve_all(&set, false).unwrap();
         assert_eq!(url, "https://h.example/x?k=k%261");
         assert_eq!(headers, vec![("Authorization".to_string(), "Bearer abc def".to_string())]);
         // same URL, other token: a separate entry
         set.insert("token".into(), json!("other"));
-        assert_ne!(d.resolve_all(&set).unwrap().2, key);
+        assert_ne!(d.resolve_all(&set, false).unwrap().2, key);
         set.insert(
             "token".into(),
             json!(
@@ -916,15 +1059,113 @@ mod tests {
 X-Evil: 1"
             ),
         );
-        assert!(d.resolve_all(&set).is_err());
+        assert!(d.resolve_all(&set, false).is_err());
         assert!(def(json!({"Cookie": "a=b"})).is_err());
         assert!(def(json!({"Bad Name": "x"})).is_err());
-        assert!(def(json!({"X-Data": "{other.value}"})).unwrap().resolve_all(&set).is_err());
+        assert!(def(json!({"X-Data": "{other.value}"})).unwrap().resolve_all(&set, false).is_err());
         let file =
             SourceDef::parse(&json!({"id": "f", "type": "file-json", "path": "{setting.p}", "headers": {"A": "b"}}));
         assert!(file.is_err());
         assert_eq!(redact("https://u:p@h.example/a/b?key=secret"), "https://h.example/a/b");
         assert_eq!(redact("http://127.0.0.1:8299/x?k=1"), "http://127.0.0.1:8299/x");
+    }
+
+    #[test]
+    fn local_addresses() {
+        let ip = |s: &str| is_local_ip(s.parse().unwrap());
+        for a in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "172.31.255.255",
+            "192.168.178.1",
+            "169.254.1.1",
+            "100.64.0.1",
+            "100.127.1.1",
+            "0.0.0.0",
+            "255.255.255.255",
+            "::1",
+            "::",
+            "fd00::1",
+            "fe80::1",
+            "::ffff:192.168.1.1",
+        ] {
+            assert!(ip(a), "{a}");
+        }
+        for a in ["8.8.8.8", "172.32.0.1", "100.128.0.1", "1.1.1.1", "2606:4700::1111", "::ffff:8.8.8.8"] {
+            assert!(!ip(a), "{a}");
+        }
+        for h in [
+            "localhost",
+            "LOCALHOST:8080",
+            "nas",
+            "homeassistant:8123",
+            "pi.local",
+            "router.lan",
+            "ha.home.arpa",
+            "192.168.1.20:8123",
+            "[::1]:80",
+            "[fe80::1]",
+            "app.localhost",
+        ] {
+            assert!(is_local_host(h), "{h}");
+        }
+        for h in ["poe.ninja", "api.example.com:443", "8.8.8.8", "{setting.host}", "{setting.host}:8123", ""] {
+            assert!(!is_local_host(h), "{h}");
+        }
+        let lit = |u: &str| local_literal(&url::Url::parse(u).unwrap());
+        assert!(lit("http://192.168.1.1/x") && lit("http://[::1]:8/") && lit("http://127.0.0.1"));
+        assert!(!lit("http://localhost/") && !lit("https://8.8.8.8/") && !lit("https://poe.ninja/"));
+    }
+
+    /// A tiny HTTP server on 127.0.0.1 that answers every request with `{"ok":1}`.
+    fn local_server() -> u16 {
+        use std::io::Write;
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut c in l.incoming().flatten() {
+                let mut buf = [0u8; 2048];
+                let _ = c.read(&mut buf);
+                let body = r#"{"ok":1}"#;
+                let _ = write!(
+                    c,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn local_network_needs_permission() {
+        let port = local_server();
+        let blocked = local_blocked_msg();
+        for url in [format!("http://127.0.0.1:{port}/"), format!("http://localhost:{port}/")] {
+            // IP literal and a name that resolves into the network: both refused without the permission
+            assert_eq!(fetch(Kind::HttpJson, &url, &[], None, false).unwrap_err(), blocked, "{url}");
+            let (v, _) = fetch(Kind::HttpJson, &url, &[], None, true).unwrap().unwrap();
+            assert_eq!(v, json!({"ok": 1}), "{url}");
+        }
+        // the permission is part of the cache key: a display without it never sees data fetched for one with it
+        let def =
+            SourceDef::parse(&json!({"id": "ha", "type": "http-json", "url": format!("http://127.0.0.1:{port}/"),
+            "fields": {"ok": "ok"}}))
+            .unwrap();
+        let hub = Hub::new();
+        hub.values(std::slice::from_ref(&def), &Map::new(), true);
+        hub.values(std::slice::from_ref(&def), &Map::new(), false);
+        for k in hub.due() {
+            hub.fetch_key(&k);
+        }
+        let allowed = hub.values(std::slice::from_ref(&def), &Map::new(), true);
+        let denied = hub.values(std::slice::from_ref(&def), &Map::new(), false);
+        assert_eq!((allowed["ha.ok"].clone(), allowed["ha.@ok"].clone()), (json!(1), json!(1)));
+        assert_eq!((denied.get("ha.ok"), denied["ha.@ok"].clone()), (None, json!(0)));
+        assert_eq!(denied["ha.@error"], json!(blocked));
+        let st = hub.status_of(std::slice::from_ref(&def), &Map::new(), false);
+        assert_eq!((st[0]["local"].as_bool(), st[0]["error"].as_str()), (Some(true), Some(blocked.as_str())));
     }
 
     #[test]
@@ -939,14 +1180,14 @@ X-Evil: 1"
         let mut set = Map::new();
         set.insert("file".into(), json!(file.to_string_lossy()));
         let hub = Hub::new();
-        let v = hub.values(std::slice::from_ref(&def), &set);
+        let v = hub.values(std::slice::from_ref(&def), &set, false);
         assert_eq!(v["poe.@ok"], json!(0));
         assert!(!v.contains_key("poe.divine"));
         let due = hub.due();
         assert_eq!(due.len(), 1);
         hub.fetch_key(&due[0]);
         assert_eq!(hub.version(), 1);
-        let v = hub.values(std::slice::from_ref(&def), &set);
+        let v = hub.values(std::slice::from_ref(&def), &set, false);
         assert_eq!(
             (v["poe.divine"].clone(), v["poe.@ok"].clone(), v["poe.@age"].clone()),
             (json!(172.53), json!(1), json!(0))
@@ -966,11 +1207,11 @@ X-Evil: 1"
         for k in hub.due() {
             hub.fetch_key(&k);
         }
-        let v = hub.values(std::slice::from_ref(&def), &set);
+        let v = hub.values(std::slice::from_ref(&def), &set, false);
         assert_eq!((v["poe.divine"].clone(), v["poe.@ok"].clone()), (json!(172.53), json!(0)));
         assert!(v["poe.@error"].as_str().unwrap().contains("JSON"));
         // the editor's status line, and "Jetzt abrufen" after the file is fixed
-        let st = hub.status_of(std::slice::from_ref(&def), &set);
+        let st = hub.status_of(std::slice::from_ref(&def), &set, false);
         assert_eq!(
             (st[0]["id"].as_str(), st[0]["ok"].as_bool(), st[0]["file"].as_bool()),
             (Some("poe"), Some(false), Some(true))
@@ -978,12 +1219,12 @@ X-Evil: 1"
         assert!(st[0]["error"].as_str().unwrap().contains("JSON"));
         std::fs::write(&file, ninja().to_string()).unwrap();
         assert!(hub.due().is_empty(), "waits for its interval");
-        hub.refresh(std::slice::from_ref(&def), &set);
+        hub.refresh(std::slice::from_ref(&def), &set, false);
         for k in hub.due() {
             hub.fetch_key(&k);
         }
-        assert_eq!(hub.status_of(std::slice::from_ref(&def), &set)[0]["ok"], json!(true));
-        let st = hub.status_of(std::slice::from_ref(&def), &Map::new());
+        assert_eq!(hub.status_of(std::slice::from_ref(&def), &set, false)[0]["ok"], json!(true));
+        let st = hub.status_of(std::slice::from_ref(&def), &Map::new(), false);
         assert!(st[0]["error"].as_str().unwrap().contains("leer"), "{st:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }

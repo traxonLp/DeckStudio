@@ -371,6 +371,13 @@ Designs und Quellenbeschreibungen können von anderen stammen. Deshalb gilt:
   Protokoll, Fehlermeldungen und `/api/datasources` zeigen URLs ohne Query (dort stehen oft Schlüssel). Gespeichert
   wird der Wert wie alle Einstellungen im Klartext in `config.json`.
 - **Dateien nur nach Wahl der Person:** `file-*`-Quellen lesen ausschließlich den Pfad aus einer Einstellung.
+- **Lokales Netz nur nach Freigabe:** Geräte im eigenen Netz (`localhost`, `192.168.…`, `10.…`, `*.local`, `*.lan`,
+  Namen ohne Punkt wie `nas` usw.) erreicht eine Anzeige erst, wenn die Person es für diese Anzeige erlaubt:
+  Schalter **Lokales Netz** unter „Datenquellen“. Ohne Freigabe meldet die Quelle „Lokale Adresse – für diese Anzeige
+  nicht freigegeben“. Geprüft wird beim Verbinden: Auch ein öffentlicher Name, der ins lokale Netz zeigt, und eine
+  Weiterleitung von einem öffentlichen Server dorthin werden abgewiesen. Die Freigabe gilt für alle Tasten mit der
+  Anzeige, bleibt beim Ersetzen durch eine neuere Version erhalten und wird nicht exportiert
+  (`faces_local.json` im Datenordner).
 - **Werte können das SVG nicht verändern:** alles Eingesetzte ist XML-maskiert.
 - **Keine Bilder von außen:** `<image>` lädt nur eingebettete `data:`-URIs und Dateien aus dem Ordner der Anzeige.
 - **Import geprüft:** keine Pfade außerhalb des Ordners, Größengrenzen, Design zur Probe gezeichnet, bevor etwas

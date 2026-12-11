@@ -167,12 +167,16 @@ pub fn strip_order(cfg: &Value, profile: &str) -> Vec<(String, u8)> {
 /// A new page (with the clock in the small window, and a back key for folders). Returns its id.
 pub fn new_page(cfg: &mut Value, pid: &str, with_back: bool) -> String {
     let id = uuid();
+    cfg["pages"][&id] = page_value(pid, with_back);
+    id
+}
+
+fn page_value(pid: &str, with_back: bool) -> Value {
     let mut keys = json!({ WIDE: {"action": {"type": "smallwindow", "mode": 1}} });
     if with_back {
         keys["0_0"] = json!({"text": tr("Zurück"), "action": {"type": "page.back"}});
     }
-    cfg["pages"][&id] = json!({"profile": pid, "keys": keys});
-    id
+    json!({"profile": pid, "keys": keys})
 }
 
 pub const MEDIA: [&str; 7] =
@@ -246,4 +250,119 @@ pub fn ui_type(a: &Value) -> String {
 
 pub fn color_hex(c: Option<u64>) -> String {
     format!("#{:06x}", c.unwrap_or(0xffffff))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Profile p with pages a, b; a opens folder f (key text "Spiele"), f opens folder g (no text);
+    /// h is a folder of p nobody opens; x belongs to another profile.
+    fn cfg() -> Value {
+        json!({
+            "profiles": {"p": {"pages": ["a", "b"]}, "q": {"pages": ["x"]}},
+            "pages": {
+                "a": {"profile": "p", "name": "", "keys": {
+                    "0_0": {"text": "Spiele", "action": {"type": "folder", "page": "f"}},
+                    "1_0": {"text": "Andere", "action": {"type": "folder", "page": "x"}},
+                    "2_0": {"action": {"type": "folder", "page": "a"}}
+                }},
+                "b": {"profile": "p", "name": " Musik ", "keys": {"3_1": {"icon": "i.png"}}},
+                "f": {"profile": "p", "keys": {"4_0": {"action": {"type": "folder", "page": "g"}}}},
+                "g": {"profile": "p", "keys": {}},
+                "h": {"profile": "p", "keys": {}},
+                "x": {"profile": "q", "keys": {}}
+            }
+        })
+    }
+
+    #[test]
+    fn key_cells() {
+        let k = keys();
+        assert_eq!(k.len(), 14);
+        assert!(!k.contains(&"4_2".to_string()), "covered by the wide key");
+        assert_eq!(k.last().map(String::as_str), Some(WIDE));
+        assert_eq!(key_no("0_0"), "01");
+        assert_eq!(key_no(WIDE), "14");
+        assert_eq!(key_no("9_9"), "9_9");
+    }
+
+    #[test]
+    fn file_names() {
+        assert_eq!(file_stem("Mein: Profil?"), "Mein_ Profil_");
+        assert_eq!(file_stem("  Ende...  "), "Ende");
+        assert_eq!(file_stem("<>"), "__");
+        assert_eq!(file_stem(" . "), "profile");
+    }
+
+    #[test]
+    fn pages_and_folders() {
+        let c = cfg();
+        assert_eq!(profile_pages(&c, "p"), ["a", "b"]);
+        assert!(profile_pages(&c, "none").is_empty());
+        let mut f = folders(&c, "p");
+        f.sort();
+        assert_eq!(f, ["f", "g", "h"]);
+        assert_eq!(used(&c, "a"), 3);
+        assert_eq!(used(&c, "b"), 1);
+        assert_eq!(used(&c, "missing"), 0);
+    }
+
+    #[test]
+    fn labels() {
+        let c = cfg();
+        assert_eq!(page_label(&c, "a", 0, false), "Seite 1");
+        assert_eq!(page_label(&c, "b", 0, false), "Musik");
+        assert_eq!(page_label(&c, "b", 0, true), "Seite 2");
+        assert_eq!(page_label(&c, "f", 0, false), "Ordner Spiele");
+        assert_eq!(page_label(&c, "g", 0, false), "Ordner (Ordner Spiele, Taste 4_0)");
+        assert_eq!(page_label(&c, "h", 0, false), "Ordner");
+        assert_eq!(folder_name(&c, "f", false), "Spiele");
+        assert_eq!(folder_name(&c, "g", false), "Taste 4_0");
+    }
+
+    #[test]
+    fn strip() {
+        let c = cfg();
+        let order = strip_order(&c, "p");
+        let order: Vec<(&str, u8)> = order.iter().map(|(id, d)| (id.as_str(), *d)).collect();
+        // folders follow the page that opens them; x (other profile) and a's link to itself stay out
+        assert_eq!(order, [("a", 0), ("f", 1), ("g", 2), ("b", 0), ("h", 1)]);
+    }
+
+    #[test]
+    fn strip_survives_folder_loops() {
+        let mut c = cfg();
+        c["pages"]["g"]["keys"]["0_0"] = json!({"action": {"type": "folder", "page": "f"}});
+        assert_eq!(strip_order(&c, "p").len(), 5);
+    }
+
+    #[test]
+    fn new_pages() {
+        let p = page_value("p", false);
+        assert_eq!(p["profile"], "p");
+        assert_eq!(p["keys"][WIDE]["action"], json!({"type": "smallwindow", "mode": 1}));
+        assert!(p["keys"].get("0_0").is_none());
+        let f = page_value("p", true);
+        assert_eq!(f["keys"]["0_0"]["action"]["type"], "page.back");
+    }
+
+    #[test]
+    fn action_kinds() {
+        assert!(is_face(&json!({"type": "smallwindow", "mode": 3}), WIDE));
+        assert!(!is_face(&json!({"type": "smallwindow", "mode": 1}), WIDE));
+        assert!(!is_face(&json!({"type": "face"}), WIDE));
+        assert!(is_face(&json!({"type": "face"}), "0_0"));
+        assert_eq!(face_size(WIDE), "wide");
+        assert_eq!(face_size("1_1"), "key");
+        assert_eq!(ui_type(&json!({"type": "hotkey", "keys": "Volume_Up"})), "media");
+        assert_eq!(ui_type(&json!({"type": "hotkey", "keys": "Volumn_Mute"})), "media"); // Ulanzi's spelling
+        assert_eq!(ui_type(&json!({"type": "hotkey", "keys": "Ctrl+C"})), "hotkey");
+        assert_eq!(color_hex(Some(0xff8800)), "#ff8800");
+        assert_eq!(color_hex(None), "#ffffff");
+        // every action in the select has an icon or is "none"
+        for (t, _) in ACTIONS {
+            assert!(t.is_empty() || matches!(t, "smallwindow") || action_icon(t).is_some(), "{t}");
+        }
+    }
 }

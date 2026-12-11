@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use crate::api;
 use crate::model::{self, WIDE, s};
 use crate::panel::edit_key;
-use crate::select::Select;
+use crate::select::{Select, Switch};
 use crate::store::Store;
 
 /// Install a `.deckface` or an SVG and show it on the selected key if it has the key's size. A display with
@@ -110,6 +110,14 @@ pub fn fields(st: Store, v: Memo<Value>) -> impl IntoView {
     let cur = Memo::new(move |_| {
         let id = face.get();
         st.faces.with(|l| l.iter().find(|f| f["id"] == id.as_str()).cloned())
+    });
+    // only the id: the list reloads when the local-network switch changes, the status lines should not
+    let with_sources = Memo::new(move |_| {
+        cur.with(|f| {
+            f.as_ref()
+                .filter(|f| f["sources"].as_array().is_some_and(|a| !a.is_empty()))
+                .map(|f| s(f, "id").to_string())
+        })
     });
     let file_input: NodeRef<leptos::html::Input> = NodeRef::new();
     let del_armed = RwSignal::new(None::<String>);
@@ -251,7 +259,7 @@ pub fn fields(st: Store, v: Memo<Value>) -> impl IntoView {
             />
         </label>
         {move || cur.get().map(|f| settings_form(st, v, &f))}
-        {move || cur.get().filter(|f| f["sources"].as_array().is_some_and(|a| !a.is_empty())).map(|_| sources(st))}
+        {move || with_sources.get().map(|id| sources(st, id))}
         <div class="links" style="display:flex;gap:12px;flex-wrap:wrap">
             <a class="lnk" on:click=move |_| { if let Some(i) = file_input.get() { i.click(); } }>
                 {tr("Anzeige laden (.deckface, SVG) …")}
@@ -310,8 +318,17 @@ fn about(f: &Value) -> impl IntoView + use<> {
     let hosts = (!hosts.is_empty()).then(|| trf!("Ruft ab: {}", hosts.join(", ")));
     let problems: Vec<&str> = f["problems"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     let problems = (!problems.is_empty()).then(|| problems.join(" · "));
+    // the same text either way (only the colour changes), so the switch below does not move when it is clicked
+    let local: Vec<&str> = f["local_hosts"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let local = (!local.is_empty()).then(|| {
+        (
+            trf!("Fragt Geräte im lokalen Netz ab ({}), siehe „Lokales Netz“ unten.", local.join(", ")),
+            f["local"] != true,
+        )
+    });
     view! {
         {hosts.map(|h| view! { <p class="hint" style="margin:0">{h}</p> })}
+        {local.map(|(l, warn)| view! { <p class="hint" class:warn=warn style="margin:0">{l}</p> })}
         {problems.map(|p| view! { <p class="hint warn" style="margin:0">{p}</p> })}
     }
 }
@@ -469,7 +486,43 @@ fn setting_field(st: Store, v: Memo<Value>, d: Value) -> impl IntoView {
 
 /// One line per data source of the key's display ("poe.ninja · vor 3 min"), reloaded every few seconds
 /// while shown, and "Jetzt abrufen".
-fn sources(st: Store) -> impl IntoView {
+/// Allow the display to reach the local network (router, NAS, Home Assistant …). The choice is per display, for
+/// every key that shows it; deckd enforces it when fetching (crates/deckd/src/datasrc.rs).
+fn local_switch(st: Store, id: String, reload: impl Fn() + Copy + Send + Sync + 'static) -> impl IntoView {
+    let on = Memo::new({
+        let id = id.clone();
+        move |_| st.faces.with(|l| l.iter().any(|f| f["id"] == id.as_str() && f["local"] == true))
+    });
+    let busy = RwSignal::new(false);
+    let id = StoredValue::new(id);
+    let toggle = move |want: bool| {
+        busy.set(true);
+        spawn_local(async move {
+            match api::post("/api/faces/local", &json!({"id": id.get_value(), "on": want})).await {
+                Ok(_) => st.load_faces().await,
+                Err(e) => st.toast(&e, true, None),
+            }
+            busy.try_set(false);
+            reload();
+        });
+    };
+    view! {
+        <label>
+            <span>{tr("Lokales Netz")}</span>
+            <Switch
+                on=on.into()
+                disabled=busy.into()
+                title=tr("Diese Anzeige darf Geräte im lokalen Netz abfragen (Router, NAS, localhost …)")
+                toggle=toggle
+            />
+        </label>
+        <p class="hint" style="margin:0">
+            {tr("Gilt für alle Tasten mit dieser Anzeige. Nur für Anzeigen freigeben, denen du vertraust.")}
+        </p>
+    }
+}
+
+fn sources(st: Store, id: String) -> impl IntoView {
     let status = RwSignal::new(Value::Null);
     let load = move || {
         spawn_local(async move {
@@ -519,6 +572,8 @@ fn sources(st: Store) -> impl IntoView {
     };
     view! {
         <div class="grp">{tr("Datenquellen")}</div>
+        // above the status lines: those change height while loading, the switch must not move under the pointer
+        {local_switch(st, id, load)}
         <div class="srcs">
             {move || status.with(|v| v["sources"].as_array().into_iter().flatten().map(row).collect_view())}
         </div>

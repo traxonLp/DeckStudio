@@ -14,6 +14,7 @@ use i18n::{Lang, tr, trf};
 
 use crate::api;
 use crate::model::s;
+use crate::select::Switch;
 use crate::store::{Over, Store, use_store};
 use crate::wallpaper;
 
@@ -590,6 +591,8 @@ fn AboutFly() -> impl IntoView {
                     <dd style="color:var(--muted)">{move || about.with(|a| or_dash(s(a, "data")))}</dd>
                     <dt>{tr("Sprache")}</dt>
                     <dd><LangSwitch /></dd>
+                    <dt>{tr("Autostart")}</dt>
+                    <dd><AutostartSwitch about /></dd>
                 </dl>
                 <div class="row">
                     <button on:click=move |_| { let _ = window().open_with_url_and_target("/README_DECK.md", "_blank"); }>{tr("Anleitung")}</button>
@@ -599,6 +602,34 @@ fn AboutFly() -> impl IntoView {
                 </div>
             </div>
         </div>
+    }
+}
+
+/// Start Deck Studio with Windows (crates/deckd/src/autostart.rs). Shows what deckd reports; a click switches it.
+#[component]
+fn AutostartSwitch(about: RwSignal<Value>) -> impl IntoView {
+    let st = use_store();
+    let busy = RwSignal::new(false);
+    let toggle = move |want: bool| {
+        if busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
+        spawn_local(async move {
+            match api::post("/api/autostart", &json!({"on": want})).await {
+                Ok(r) => about.update(|a| a["autostart"] = r["autostart"].clone()),
+                Err(e) => st.toast(&trf!("Autostart: {}", e), true, None),
+            }
+            busy.try_set(false);
+        });
+    };
+    view! {
+        <Switch
+            on=Signal::derive(move || about.with(|a| a["autostart"].as_bool().unwrap_or(false)))
+            disabled=Signal::derive(move || busy.get() || about.with(Value::is_null))
+            title=tr("Deck Studio mit Windows starten")
+            toggle=toggle
+        />
     }
 }
 

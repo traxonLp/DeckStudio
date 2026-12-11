@@ -114,7 +114,7 @@ fn cookie_token(h: &HeaderMap) -> Option<String> {
     })
 }
 
-fn token_ok(app: &App, h: &HeaderMap, q: &HashMap<String, String>) -> bool {
+fn token_ok(token: &str, h: &HeaderMap, q: &HashMap<String, String>) -> bool {
     let bearer = h
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -123,18 +123,50 @@ fn token_ok(app: &App, h: &HeaderMap, q: &HashMap<String, String>) -> bool {
     [bearer, cookie_token(h), q.get("token").cloned()]
         .into_iter()
         .flatten()
-        .any(|t| constant_eq(t.as_bytes(), app.token.as_bytes()))
+        .any(|t| constant_eq(t.as_bytes(), token.as_bytes()))
 }
 
 fn constant_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
+/// What the security checks (see the top of this file) decide for a request, before any route runs.
+#[derive(Debug, PartialEq)]
+enum Gate {
+    Pass,
+    /// CORS preflight: answered without a route
+    Preflight,
+    Deny(u16, &'static str),
+}
+
+fn gate(method: &Method, path: &str, h: &HeaderMap, q: &HashMap<String, String>, token: &str, port: u16) -> Gate {
+    let host = h.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+    let origin = h.get(header::ORIGIN).and_then(|v| v.to_str().ok());
+    // DNS rebinding: a foreign host name pointing at 127.0.0.1 must not reach us
+    if host != format!("127.0.0.1:{port}") && host != format!("localhost:{port}") {
+        return Gate::Deny(403, "forbidden host");
+    }
+    if method == Method::OPTIONS {
+        return Gate::Preflight;
+    }
+    // only accept POSTs from our own pages (blocks drive-by requests from other websites)
+    if method == Method::POST && origin.is_some_and(|o| !origin_allowed(o, host)) {
+        return Gate::Deny(403, "forbidden");
+    }
+    if path.starts_with("/api/") && !token_ok(token, h, q) {
+        return Gate::Deny(401, "unauthorized");
+    }
+    // a WebSocket only from our own pages (the cookie alone would not stop other sites' pages)
+    if path == "/api/live" && !origin.is_some_and(|o| origin_allowed(o, host)) {
+        return Gate::Deny(403, "forbidden");
+    }
+    Gate::Pass
+}
+
 pub async fn handle(State(app): State<App>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
-    let host = parts.headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("").to_string();
-    let origin = parts.headers.get(header::ORIGIN).and_then(|h| h.to_str().ok()).map(str::to_string);
-    let cors = origin.as_deref().filter(|o| APP_ORIGINS.contains(o)).map(str::to_string);
+    let origin = parts.headers.get(header::ORIGIN).and_then(|h| h.to_str().ok());
+    let cors = origin.filter(|o| APP_ORIGINS.contains(o)).map(str::to_string);
     let finish = |out: Out| -> Response {
         let mut r = Response::builder()
             .status(out.code)
@@ -151,35 +183,24 @@ pub async fn handle(State(app): State<App>, req: Request) -> Response {
         r.body(Body::from(out.body)).expect("response")
     };
 
-    // DNS rebinding: a foreign host name pointing at 127.0.0.1 must not reach us
-    let ok_hosts = [format!("127.0.0.1:{}", app.port), format!("localhost:{}", app.port)];
-    if !ok_hosts.contains(&host) {
-        return finish(json_out(403, json!({"error": "forbidden host"})));
-    }
-    if parts.method == Method::OPTIONS {
-        let mut r = finish(Out { code: StatusCode::NO_CONTENT, ctype: "text/plain", body: Vec::new(), cookie: false });
-        if cors.is_some() {
-            let h = r.headers_mut();
-            h.insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, POST, OPTIONS"));
-            h.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static("authorization, content-type"));
-            h.insert(header::ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("600"));
-        }
-        return r;
-    }
-    // only accept POSTs from our own pages (blocks drive-by requests from other websites)
-    if parts.method == Method::POST && origin.as_deref().is_some_and(|o| !origin_allowed(o, &host)) {
-        return finish(json_out(403, json!({"error": "forbidden"})));
-    }
     let path = percent_encoding::percent_decode_str(parts.uri.path()).decode_utf8_lossy().into_owned();
     let q = query(&parts.uri);
-    if path.starts_with("/api/") && !token_ok(&app, &parts.headers, &q) {
-        return finish(json_out(401, json!({"error": "unauthorized"})));
+    match gate(&parts.method, &path, &parts.headers, &q, &app.token, app.port) {
+        Gate::Pass => {}
+        Gate::Deny(code, error) => return finish(json_out(code, json!({"error": error}))),
+        Gate::Preflight => {
+            let mut r =
+                finish(Out { code: StatusCode::NO_CONTENT, ctype: "text/plain", body: Vec::new(), cookie: false });
+            if cors.is_some() {
+                let h = r.headers_mut();
+                h.insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, POST, OPTIONS"));
+                h.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static("authorization, content-type"));
+                h.insert(header::ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("600"));
+            }
+            return r;
+        }
     }
     if path == "/api/live" {
-        // a WebSocket only from our own pages (the cookie alone would not stop other sites' pages)
-        if !origin.as_deref().is_some_and(|o| origin_allowed(o, &host)) {
-            return finish(json_out(403, json!({"error": "forbidden"})));
-        }
         let mut parts = parts;
         return match WebSocketUpgrade::from_request_parts(&mut parts, &app).await {
             Ok(ws) => {
@@ -427,6 +448,11 @@ fn post(app: &App, path: &str, q: &HashMap<String, String>, body: &[u8]) -> anyh
             st.face_refresh(&s(&b, "page"), b["key"].as_str().unwrap_or("3_2"))?;
             json_out(200, json!({"ok": true}))
         }
+        "/api/faces/local" => {
+            let b = body_json(body)?;
+            st.faces.set_local(&s(&b, "id"), b["on"].as_bool().unwrap_or(false))?;
+            json_out(200, json!({"ok": true}))
+        }
         "/api/faces/open" => {
             let dir = st.faces.dir(&s(&body_json(body)?, "id")).ok_or_else(|| anyhow::anyhow!("not installed"))?;
             crate::win::shell_open(&dir.to_string_lossy(), None)?;
@@ -542,6 +568,11 @@ fn post(app: &App, path: &str, q: &HashMap<String, String>, body: &[u8]) -> anyh
             st.emit("language", json!({"lang": l.code()}));
             json_out(200, json!({"ok": true, "lang": l.code()}))
         }
+        "/api/autostart" => {
+            let on = body_json(body)?["on"].as_bool().ok_or_else(|| anyhow::anyhow!("on: bool expected"))?;
+            crate::autostart::set(on)?;
+            json_out(200, json!({"ok": true, "autostart": crate::autostart::enabled()}))
+        }
         "/api/pause" => {
             st.set_paused(body_json(body)?["paused"].as_bool().unwrap_or(true));
             json_out(200, json!({"ok": true}))
@@ -605,5 +636,89 @@ mod tests {
         let mut h = HeaderMap::new();
         h.insert(header::COOKIE, HeaderValue::from_static("a=1; deck_token=abc; b=2"));
         assert_eq!(cookie_token(&h).as_deref(), Some("abc"));
+    }
+
+    const TOKEN: &str = "0123456789abcdef";
+
+    /// `gate` for a request with the given headers (`Host` defaults to ours) and query.
+    fn check(method: Method, path: &str, headers: &[(&'static str, &str)], query: &str) -> Gate {
+        let mut h = HeaderMap::new();
+        h.insert(header::HOST, HeaderValue::from_static("127.0.0.1:8200"));
+        for (k, v) in headers {
+            h.insert(*k, HeaderValue::from_str(v).unwrap());
+        }
+        let q = url::form_urlencoded::parse(query.as_bytes()).into_owned().collect();
+        gate(&method, path, &h, &q, TOKEN, 8200)
+    }
+
+    #[test]
+    fn gate_checks_host() {
+        let bearer = format!("Bearer {TOKEN}");
+        let auth = [("authorization", bearer.as_str())];
+        assert_eq!(check(Method::GET, "/api/state", &auth, ""), Gate::Pass);
+        assert_eq!(check(Method::GET, "/api/state", &[("host", "localhost:8200"), auth[0]], ""), Gate::Pass);
+        // DNS rebinding: right address, foreign name or port, even with the token
+        for host in ["evil.example:8200", "127.0.0.1:8201", "127.0.0.1", ""] {
+            assert_eq!(
+                check(Method::GET, "/api/state", &[("host", host), auth[0]], ""),
+                Gate::Deny(403, "forbidden host")
+            );
+        }
+        assert_eq!(check(Method::GET, "/", &[("host", "evil.example:8200")], ""), Gate::Deny(403, "forbidden host"));
+    }
+
+    #[test]
+    fn gate_needs_token_for_api() {
+        let unauthorized = Gate::Deny(401, "unauthorized");
+        assert_eq!(check(Method::GET, "/api/state", &[], ""), unauthorized);
+        assert_eq!(check(Method::GET, "/api/state", &[("authorization", "Bearer 0123456789abcdeX")], ""), unauthorized);
+        assert_eq!(check(Method::GET, "/api/state", &[("authorization", "Bearer 0123")], ""), unauthorized);
+        assert_eq!(check(Method::GET, "/api/state", &[("authorization", TOKEN)], ""), unauthorized); // no "Bearer "
+        assert_eq!(check(Method::GET, "/api/state", &[], "token=wrong"), unauthorized);
+        // the three ways to send it
+        let bearer = format!("Bearer {TOKEN}");
+        let cookie = format!("x=1; deck_token={TOKEN}");
+        assert_eq!(check(Method::GET, "/api/state", &[("authorization", &bearer)], ""), Gate::Pass);
+        assert_eq!(check(Method::GET, "/api/state", &[("cookie", &cookie)], ""), Gate::Pass);
+        assert_eq!(check(Method::GET, "/api/state", &[], &format!("token={TOKEN}")), Gate::Pass);
+        // our pages, plugin files, icons and wallpapers stay open
+        for path in ["/", "/app/style.css", "/README_DECK.md", "/plugins/x/icon.png", "/icons/a.png"] {
+            assert_eq!(check(Method::GET, path, &[], ""), Gate::Pass, "{path}");
+        }
+    }
+
+    #[test]
+    fn gate_checks_post_origin() {
+        let cookie = format!("deck_token={TOKEN}");
+        let post = |origin: Option<&str>| {
+            let mut h = vec![("cookie", cookie.as_str())];
+            h.extend(origin.map(|o| ("origin", o)));
+            check(Method::POST, "/api/press", &h, "")
+        };
+        assert_eq!(post(Some("http://127.0.0.1:8200")), Gate::Pass);
+        assert_eq!(post(Some("http://tauri.localhost")), Gate::Pass);
+        assert_eq!(post(None), Gate::Pass); // curl, the installer test
+        // another site, even with the cookie the browser would send along
+        assert_eq!(post(Some("https://evil.example")), Gate::Deny(403, "forbidden"));
+        assert_eq!(post(Some("http://localhost:8200")), Gate::Deny(403, "forbidden")); // other host than requested
+        assert_eq!(post(Some("null")), Gate::Deny(403, "forbidden"));
+    }
+
+    #[test]
+    fn gate_live_socket_and_preflight() {
+        let cookie = format!("deck_token={TOKEN}");
+        let live = |origin: Option<&str>| {
+            let mut h = vec![("cookie", cookie.as_str())];
+            h.extend(origin.map(|o| ("origin", o)));
+            check(Method::GET, "/api/live", &h, "")
+        };
+        assert_eq!(live(Some("http://127.0.0.1:8200")), Gate::Pass);
+        assert_eq!(live(None), Gate::Deny(403, "forbidden"));
+        assert_eq!(live(Some("https://evil.example")), Gate::Deny(403, "forbidden"));
+        assert_eq!(check(Method::OPTIONS, "/api/state", &[("origin", "http://tauri.localhost")], ""), Gate::Preflight);
+        assert_eq!(
+            check(Method::OPTIONS, "/api/state", &[("host", "evil.example:8200")], ""),
+            Gate::Deny(403, "forbidden host")
+        );
     }
 }

@@ -3,7 +3,9 @@
 ; The wizard starts with a language dialog (German / English, displayLanguageSelector); that choice is also the
 ; app's language. Once it is stored, updates and reinstalls skip the dialog and keep it.
 ; deckd.exe (the backend) runs all the time, so it must stop before its files are replaced or removed.
-; After installing it is registered for autostart (HKCU Run, per user like the install) and started.
+; After installing it is registered for autostart (HKCU Run, per user like the install) and started, unless
+; autostart was switched off in the app: that choice (value "Autostart" = 0, crates/deckd/src/autostart.rs) survives
+; updates and reinstalls.
 ; Data (%LOCALAPPDATA%\DeckStudio) is only removed if the user ticks "delete app data" on uninstall,
 ; never during an update.
 
@@ -31,7 +33,12 @@
   ; deckd and the app window read it from here; changing it in the app writes it back (crates/deckd/src/lang.rs),
   ; so the next installer run uses it too. MUI would only save it at the end, after deckd has started.
   WriteRegStr HKCU "${MANUPRODUCTKEY}" "Installer Language" $LANGUAGE
-  WriteRegStr HKCU "${DECK_RUNKEY}" "DeckStudio" '"$INSTDIR\deckd.exe"'
+  ClearErrors
+  ReadRegDWORD $0 HKCU "${MANUPRODUCTKEY}" "Autostart"
+  ${If} ${Errors}
+  ${OrIf} $0 <> 0
+    WriteRegStr HKCU "${DECK_RUNKEY}" "DeckStudio" '"$INSTDIR\deckd.exe"'
+  ${EndIf}
   ; start the backend now (not elevated: currentUser install). DeckStudio.exe would start it too.
   Exec '"$INSTDIR\deckd.exe"'
 !macroend
@@ -40,6 +47,7 @@
   !insertmacro DECK_STOP_BACKEND
   ${If} $UpdateMode <> 1
     DeleteRegValue HKCU "${DECK_RUNKEY}" "DeckStudio"
+    DeleteRegValue HKCU "${MANUPRODUCTKEY}" "Autostart"
   ${EndIf}
 !macroend
 

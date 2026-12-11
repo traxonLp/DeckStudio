@@ -11,8 +11,11 @@
 //! A `.deckface` is a ZIP of that folder. A single SVG can be imported too: it becomes a display
 //! `custom-<hash>` without sources. Displays are files from others, so an import checks paths and sizes and
 //! renders the design once before anything is installed.
+//!
+//! Whether a display may reach the local network is the user's choice, kept per display in
+//! `faces_local.json` next to the `faces` folder (not in the display, so it never travels with an export).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -107,7 +110,7 @@ fn read_limited(path: &Path, max: u64) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     f.take(max + 1).read_to_end(&mut out).map_err(|e| format!("{}: {e}", file_name(path)))?;
     if out.len() as u64 > max {
-        return Err(format!("{} ist zu groß (max. {} KB)", file_name(path), max / 1024));
+        return Err(i18n::trf!("{} ist zu groß (max. {} KB)", file_name(path), max / 1024));
     }
     Ok(out)
 }
@@ -165,6 +168,7 @@ impl Face {
     pub fn summary(&self) -> Value {
         let mut hosts: Vec<&str> = self.sources.iter().filter_map(SourceDef::host).collect();
         hosts.dedup();
+        let local_hosts: Vec<&str> = hosts.iter().copied().filter(|h| datasrc::is_local_host(h)).collect();
         json!({
             "id": self.id,
             "name": self.name(),
@@ -174,10 +178,16 @@ impl Face {
             "settings": self.meta["settings"].as_array().cloned().unwrap_or_default(),
             "sources": self.sources.iter().map(|s| s.id.clone()).collect::<Vec<_>>(),
             "hosts": hosts,
+            "local_hosts": local_hosts,
             "preview": self.dir.join("preview.png").is_file(),
             "problems": self.problems,
         })
     }
+}
+
+/// Where `Faces` keeps the local-network permissions: `faces_local.json` beside the `faces` folder.
+fn local_file(root: &Path) -> PathBuf {
+    root.with_file_name("faces_local.json")
 }
 
 /// Result of an import.
@@ -192,6 +202,8 @@ pub enum Import {
 pub struct Faces {
     root: PathBuf,
     cache: Mutex<HashMap<String, (Stamp, Arc<Face>)>>,
+    /// displays the user allowed to reach the local network
+    local: Mutex<HashSet<String>>,
 }
 
 type Stamp = [Option<(SystemTime, u64)>; 2];
@@ -203,12 +215,43 @@ fn stamp(dir: &Path) -> Stamp {
 
 impl Faces {
     pub fn new(root: PathBuf) -> Faces {
-        Faces { root, cache: Mutex::new(HashMap::new()) }
+        let local = std::fs::read(local_file(&root))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Vec<String>>(&b).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        Faces { root, cache: Mutex::new(HashMap::new()), local: Mutex::new(local) }
+    }
+
+    /// The user allowed this display to reach the local network (datasrc.rs).
+    pub fn local_allowed(&self, id: &str) -> bool {
+        self.local.lock().contains(id)
+    }
+
+    /// Allow or forbid a display to reach the local network.
+    pub fn set_local(&self, id: &str, on: bool) -> anyhow::Result<()> {
+        if !valid_id(id) {
+            anyhow::bail!(i18n::trf!("Ungültige Anzeige-ID „{}“", id));
+        }
+        let mut l = self.local.lock();
+        let changed = if on { l.insert(id.to_string()) } else { l.remove(id) };
+        if changed {
+            self.save_local(&l)?;
+        }
+        Ok(())
+    }
+
+    fn save_local(&self, l: &HashSet<String>) -> std::io::Result<()> {
+        let mut v: Vec<&String> = l.iter().collect();
+        v.sort();
+        std::fs::create_dir_all(&self.root)?;
+        crate::config::write_atomic(&local_file(&self.root), json!(v).to_string().as_bytes(), false)
     }
 
     pub fn get(&self, id: &str) -> Result<Arc<Face>, String> {
         if !valid_id(id) {
-            return Err(format!("ungültige Anzeige-ID „{id}“"));
+            return Err(i18n::trf!("Ungültige Anzeige-ID „{}“", id));
         }
         let dir = self.root.join(id);
         let now = stamp(&dir);
@@ -218,7 +261,7 @@ impl Faces {
             return Ok(f.clone());
         }
         if now[1].is_none() {
-            return Err(format!("Anzeige „{id}“ ist nicht installiert"));
+            return Err(i18n::trf!("Anzeige „{}“ ist nicht installiert", id));
         }
         let f = Arc::new(load(&dir, id)?);
         if !f.problems.is_empty() {
@@ -237,7 +280,11 @@ impl Faces {
             .filter(|e| e.path().is_dir())
             .filter_map(|e| e.file_name().to_str().filter(|n| valid_id(n)).map(str::to_string))
             .map(|id| match self.get(&id) {
-                Ok(f) => f.summary(),
+                Ok(f) => {
+                    let mut v = f.summary();
+                    v["local"] = json!(self.local_allowed(&id));
+                    v
+                }
                 Err(e) => json!({"id": id, "name": id, "error": e}),
             })
             .collect();
@@ -370,7 +417,7 @@ impl Faces {
     /// Remove an installed display. Keys that show it fall back to the built-in clock.
     pub fn delete(&self, id: &str) -> anyhow::Result<()> {
         if !valid_id(id) {
-            anyhow::bail!("ungültige Anzeige-ID „{id}“");
+            anyhow::bail!(i18n::trf!("Ungültige Anzeige-ID „{}“", id));
         }
         let dir = self.root.join(id);
         if dir.is_dir() {
@@ -380,6 +427,10 @@ impl Faces {
             let _ = std::fs::remove_dir_all(&old);
         }
         self.cache.lock().remove(id);
+        let mut l = self.local.lock();
+        if l.remove(id) {
+            self.save_local(&l)?;
+        }
         Ok(())
     }
 
@@ -582,6 +633,43 @@ mod tests {
         })
         .to_string()
         .into_bytes()
+    }
+
+    #[test]
+    fn local_network_permission() {
+        let root = tmp("local");
+        let faces = Faces::new(root.clone());
+        let json = |url: &str| {
+            json!({"format": 1, "id": "ha", "name": "HA", "sources": [
+                {"id": "a", "type": "http-json", "url": url, "fields": {}},
+                {"id": "b", "type": "http-json", "url": "https://api.example.com/x", "fields": {}}
+            ]})
+            .to_string()
+        };
+        let file =
+            deckface(&[("face.json", json("http://192.168.1.20:8123/api").as_bytes()), ("face.svg", SVG.as_bytes())]);
+        assert!(matches!(faces.import(&file, "", false).unwrap(), Import::Done(_)));
+        let list = faces.list();
+        assert_eq!(list[0]["local_hosts"], json!(["192.168.1.20:8123"]));
+        assert_eq!(list[0]["local"], json!(false), "forbidden until the user allows it");
+
+        faces.set_local("ha", true).unwrap();
+        assert!(faces.local_allowed("ha"));
+        assert_eq!(faces.list()[0]["local"], json!(true));
+        // kept across restarts, outside the display's folder (an export never carries it)
+        assert!(Faces::new(root.clone()).local_allowed("ha"));
+        assert!(!root.join("ha").join("faces_local.json").exists());
+        // replacing the display keeps the choice, deleting it forgets it
+        assert!(matches!(faces.import(&file, "", true).unwrap(), Import::Done(_)));
+        assert!(faces.local_allowed("ha"));
+        faces.set_local("ha", false).unwrap();
+        assert!(!Faces::new(root.clone()).local_allowed("ha"));
+        faces.set_local("ha", true).unwrap();
+        faces.delete("ha").unwrap();
+        assert!(!Faces::new(root.clone()).local_allowed("ha"));
+        assert!(faces.set_local("../x", true).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_file(local_file(&root));
     }
 
     #[test]

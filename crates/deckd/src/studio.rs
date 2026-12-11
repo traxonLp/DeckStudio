@@ -506,13 +506,15 @@ impl Studio {
             "" => Ok(None),
             id => self.faces.get(id).and_then(|f| match f.size() {
                 s if s == size => Ok(Some(f)),
-                "wide" => Err(format!("Anzeige „{id}“ ist für die breite Taste, nicht für normale Tasten")),
-                _ => Err(format!("Anzeige „{id}“ ist für normale Tasten, nicht für die breite")),
+                "wide" => Err(i18n::trf!("Anzeige „{}“ ist für die breite Taste, nicht für normale Tasten", id)),
+                _ => Err(i18n::trf!("Anzeige „{}“ ist für normale Tasten, nicht für die breite", id)),
             }),
         };
         let render = |face: Option<&crate::faces::Face>| {
             let settings = face.map_or_else(|| values.clone(), |f| f.settings(values));
-            let mut data = face.map(|f| self.data.values(&f.sources, &settings)).unwrap_or_default();
+            let mut data = face
+                .map(|f| self.data.values(&f.sources, &settings, self.faces.local_allowed(&f.id)))
+                .unwrap_or_default();
             for (k, v) in settings {
                 data.insert(format!("setting.{k}"), v);
             }
@@ -583,7 +585,10 @@ impl Studio {
     /// State of the data sources of a key's display (editor: one line per source).
     pub fn face_status(&self, page_id: &str, key: &str) -> Value {
         match self.key_face(page_id, key) {
-            Ok((f, settings)) => json!({"sources": self.data.status_of(&f.sources, &settings), "problems": f.problems}),
+            Ok((f, settings)) => {
+                let local = self.faces.local_allowed(&f.id);
+                json!({"sources": self.data.status_of(&f.sources, &settings, local), "local": local, "problems": f.problems})
+            }
             Err(e) => json!({"sources": [], "error": e.to_string()}),
         }
     }
@@ -591,14 +596,14 @@ impl Studio {
     /// "Jetzt abrufen" for the display of an action (a press on its key).
     fn refresh_face(&self, a: &Value) {
         if let Ok((f, settings)) = self.face_of(a) {
-            self.data.refresh(&f.sources, &settings);
+            self.data.refresh(&f.sources, &settings, self.faces.local_allowed(&f.id));
         }
     }
 
     /// "Jetzt abrufen" for a key's display.
     pub fn face_refresh(&self, page_id: &str, key: &str) -> anyhow::Result<()> {
         let (f, settings) = self.key_face(page_id, key)?;
-        self.data.refresh(&f.sources, &settings);
+        self.data.refresh(&f.sources, &settings, self.faces.local_allowed(&f.id));
         Ok(())
     }
 
@@ -1366,6 +1371,7 @@ impl Studio {
     pub fn about(&self) -> Value {
         let dev = self.dev();
         json!({"version": crate::VERSION, "data": self.paths.data.to_string_lossy(), "language": i18n::get().code(),
+               "autostart": crate::autostart::enabled(),
                "connected": dev.as_ref().is_some_and(|d| d.alive()), "serial": dev.as_ref().and_then(|d| d.serial.clone()),
                "blocked": self.blocked.load(Ordering::Relaxed), "paused": self.paused.load(Ordering::Relaxed),
                "info": dev.and_then(|d| d.info()), "warning": *self.warning.lock()})

@@ -69,10 +69,27 @@ $page = (Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:$($r.port)/").Cont
 Check ($page -like "*<html lang=`"$other`">*") "Oberflaeche in der neuen Sprache"
 Invoke-RestMethod -Method Post "http://127.0.0.1:$($r.port)/api/language" -Headers $auth -ContentType "application/json" -Body "{`"lang`":`"$($codes[$langId])`"}" | Out-Null
 
+# --- autostart: switched off in the app, it stays off after an update (installer/hooks.nsh reads the choice)
+Check ($about.autostart -eq $true) "deckd meldet Autostart an"
+Invoke-RestMethod -Method Post "http://127.0.0.1:$($r.port)/api/autostart" -Headers $auth -ContentType "application/json" -Body '{"on":false}' | Out-Null
+Check ($null -eq (Get-ItemProperty $runKey).DeckStudio) "Autostart in der App ausgeschaltet"
+Check ((Get-ItemProperty $langKey).Autostart -eq 0) "Wahl gemerkt (Autostart = 0)"
+$code = Run-Wait $Setup "/S"
+Check ($code -eq 0) "Update (Setup erneut) endet mit 0 (war $code)"
+Check ($null -eq (Get-ItemProperty $runKey).DeckStudio) "Autostart bleibt nach dem Update aus"
+# deckd was restarted by the update: new port file, new token
+$about = $null
+Wait-Until { try { $script:r = Get-Content $rt -Raw | ConvertFrom-Json; $script:about = Invoke-RestMethod "http://127.0.0.1:$($script:r.port)/api/about" -Headers @{ Authorization = "Bearer $($script:r.token)" }; $true } catch { $false } } 30 | Out-Null
+Check ($about.autostart -eq $false) "deckd meldet Autostart aus"
+$auth = @{ Authorization = "Bearer $($r.token)" }
+Invoke-RestMethod -Method Post "http://127.0.0.1:$($r.port)/api/autostart" -Headers $auth -ContentType "application/json" -Body '{"on":true}' | Out-Null
+Check ((Get-ItemProperty $runKey).DeckStudio -eq "`"$inst\deckd.exe`"") "Autostart in der App wieder eingeschaltet"
+
 # --- uninstall (the NSIS uninstaller copies itself to %TEMP% and returns at once, so wait for the result)
 Run-Wait (Join-Path $inst "uninstall.exe") "/S" | Out-Null
 Check (Wait-Until { -not (Test-Path (Join-Path $inst "deckd.exe")) } 60) "Programmdateien entfernt"
 Check (Wait-Until { -not (Get-Process deckd -ErrorAction SilentlyContinue) } 15) "deckd beendet"
 Check ($null -eq (Get-ItemProperty $runKey).DeckStudio) "Autostart entfernt"
+Check ($null -eq (Get-ItemProperty $langKey -ErrorAction SilentlyContinue).Autostart) "Autostart-Wahl entfernt"
 Check (Test-Path (Join-Path $data "config.json")) "Benutzerdaten bleiben erhalten"
 Write-Host "Installer-Test bestanden ($version)"

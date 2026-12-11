@@ -1,7 +1,9 @@
 //! The app's own dropdown in place of the native <select>: a field with a chevron that opens a list in the
 //! HUD style (white edge, like the action picker). The list is drawn in a portal on #pop, so the
 //! clip-path and overflow of panels and modals do not cut it off.
+//! Also the on/off switch (`Switch`) in the same style.
 
+use i18n::tr;
 use leptos::ev;
 use leptos::html;
 use leptos::portal::Portal;
@@ -245,4 +247,29 @@ pub fn Select(
 /// Options from a fixed list of `(value, label)`.
 pub fn opts(list: &[(&str, &str)]) -> Vec<(String, String)> {
     list.iter().map(|(v, l)| (v.to_string(), l.to_string())).collect()
+}
+
+/// On/off switch in the app's style (style.css `.switch`): a square track with a sliding block, white when on.
+/// `toggle` gets the wanted state; `on` follows whatever the owner then reports.
+#[component]
+pub fn Switch(
+    on: Signal<bool>,
+    disabled: Signal<bool>,
+    #[prop(into)] title: String,
+    #[prop(into)] toggle: Callback<bool>,
+) -> impl IntoView {
+    view! {
+        <button
+            class="switch"
+            class:on=move || on.get()
+            role="switch"
+            aria-checked=move || on.get().to_string()
+            title=title
+            prop:disabled=move || disabled.get()
+            on:click=move |_| toggle.run(!on.get_untracked())
+        >
+            <span class="track"><span class="knob"></span></span>
+            <span>{move || if on.get() { tr("An") } else { tr("Aus") }}</span>
+        </button>
+    }
 }

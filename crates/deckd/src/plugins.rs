@@ -180,7 +180,19 @@ pub struct PluginHost {
 
 impl PluginHost {
     pub fn new(st: &Arc<Studio>, http_port: u16, port: u16) -> Arc<PluginHost> {
-        let data = &st.paths.data;
+        let dirs = vec![st.paths.plugins.clone(), ulanzi_plugins_dir()];
+        Self::build(Arc::downgrade(st), &st.paths.data, dirs, st.paths.logs.clone(), http_port, port)
+    }
+
+    /// `dirs[0]` is where Deck Studio installs plugins; later folders (Ulanzi Studio's) are only read.
+    fn build(
+        st: Weak<Studio>,
+        data: &Path,
+        dirs: Vec<PathBuf>,
+        logdir: PathBuf,
+        http_port: u16,
+        port: u16,
+    ) -> Arc<PluginHost> {
         let globals_path = data.join("plugin_globals.json");
         let globals = read_json(&globals_path).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default();
         let removed_path = data.join("plugins_removed.json");
@@ -188,9 +200,10 @@ impl PluginHost {
             .ok()
             .and_then(|v| v.as_array().map(|a| a.iter().filter_map(|u| u.as_str().map(str::to_string)).collect()))
             .unwrap_or_default();
+        let install_root = dirs[0].clone();
         let host = Arc::new(PluginHost {
-            st: Arc::downgrade(st),
-            dirs: vec![st.paths.plugins.clone(), ulanzi_plugins_dir()],
+            st,
+            dirs,
             http_port,
             port,
             inner: Mutex::new(Inner { globals, removed, ..Default::default() }),
@@ -200,9 +213,9 @@ impl PluginHost {
             img_cache: Mutex::new(HashMap::new()),
             globals_path,
             removed_path,
-            logdir: st.paths.logs.clone(),
+            logdir,
             edge_profile: data.join("edge-profile"),
-            install_root: st.paths.plugins.clone(),
+            install_root,
         });
         host.scan();
         host
@@ -1183,5 +1196,115 @@ mod tests {
         assert!(extract_plugin_zip(&bad, &root).is_err());
         assert!(!root.parent().unwrap().join("evil.txt").exists());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("deckd-{tag}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// A plugin folder `<root>/<uuid>.ulanziPlugin` with the given manifest.
+    fn plugin_dir(root: &Path, uuid: &str, manifest: &str) -> PathBuf {
+        let d = root.join(format!("{uuid}.ulanziPlugin"));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("manifest.json"), manifest).unwrap();
+        d
+    }
+
+    #[test]
+    fn extract_names_and_rejects() {
+        let root = temp_dir("plgzip");
+        // manifest at the root: the folder is named after the UUID
+        let d = extract_plugin_zip(&zip_of(&[("manifest.json", br#"{"UUID":"com.flat"}"#), ("a.js", b"1")]), &root)
+            .unwrap();
+        assert_eq!(d.file_name().unwrap(), "com.flat.ulanziPlugin");
+        assert!(d.join("a.js").is_file());
+        // the shallowest manifest wins, __MACOSX is ignored, a folder without the suffix gets it
+        let d = extract_plugin_zip(
+            &zip_of(&[
+                ("__MACOSX/com.n/manifest.json", b"{}"),
+                ("com.n/manifest.json", br#"{"UUID":"com.n"}"#),
+                ("com.n/sub/manifest.json", b"{}"),
+            ]),
+            &root,
+        )
+        .unwrap();
+        assert_eq!(d.file_name().unwrap(), "com.n.ulanziPlugin");
+        assert!(d.join("sub").join("manifest.json").is_file());
+        assert!(!root.join("__MACOSX").exists());
+        assert!(extract_plugin_zip(&zip_of(&[("readme.txt", b"x")]), &root).is_err(), "no manifest");
+        assert!(extract_plugin_zip(&zip_of(&[("manifest.json", b"not json")]), &root).is_err());
+        assert!(extract_plugin_zip(b"not a zip", &root).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn loads_manifest() {
+        let root = temp_dir("plgload");
+        // BOM, no UUID (taken from the folder), Windows code path, actions without UUID skipped
+        let d = plugin_dir(
+            &root,
+            "com.a",
+            "\u{feff}{\"Name\":\"A\",\"CodePath\":\"app.js\",\"CodePathWin\":\"win.js\",
+              \"Actions\":[{\"UUID\":\"com.a.one\",\"Name\":\"One\"},{\"Name\":\"no id\"},{\"UUID\":\"\"}]}",
+        );
+        let p = Plugin::load(&d).unwrap();
+        assert_eq!(p.uuid, "com.a");
+        assert_eq!(p.code, "win.js");
+        assert_eq!(p.actions.keys().collect::<Vec<_>>(), ["com.a.one"]);
+        assert_eq!(p.name(), "A");
+        assert_eq!(p.action_name("com.a.one"), "One");
+        assert_eq!(p.action_name("com.a.unknown"), "com.a.unknown");
+
+        // texts of the plugin's own translation win (both shapes of "Actions" occur)
+        std::fs::write(d.join("de_DE.json"), r#"{"Name":"A deutsch","Actions":{"com.a.one":{"Name":"Eins"}}}"#)
+            .unwrap();
+        std::fs::write(d.join("en.json"), r#"{"Name":"A english","Actions":[{"UUID":"com.a.one","Name":"Uno"}]}"#)
+            .unwrap();
+        let p = Plugin::load(&d).unwrap();
+        let (name, action) = if i18n::get() == i18n::Lang::En { ("A english", "Uno") } else { ("A deutsch", "Eins") };
+        assert_eq!(p.name(), name);
+        assert_eq!(p.action_name("com.a.one"), action);
+
+        let b = plugin_dir(&root, "com.b", r#"{"UUID":"com.real","CodePath":"b.js"}"#);
+        let p = Plugin::load(&b).unwrap();
+        assert_eq!((p.uuid.as_str(), p.code.as_str(), p.name()), ("com.real", "b.js", "com.real".into()));
+        assert!(Plugin::load(&plugin_dir(&root, "com.broken", "{")).is_err());
+        assert!(Plugin::load(&root.join("missing")).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn uninstall_keeps_plugin_away() {
+        let data = temp_dir("plgdata");
+        let (own, ulanzi) = (data.join("plugins"), data.join("ulanzi"));
+        let manifest = |u: &str| format!(r#"{{"UUID":"{u}","CodePath":"app.js","Actions":[{{"UUID":"{u}.act"}}]}}"#);
+        plugin_dir(&own, "com.mine", &manifest("com.mine"));
+        plugin_dir(&ulanzi, "com.mine", &manifest("com.mine")); // the same plugin in Ulanzi Studio's folder
+        plugin_dir(&ulanzi, "com.theirs", &manifest("com.theirs"));
+        plugin_dir(&own, "com.nocode", r#"{"UUID":"com.nocode"}"#); // no code: not loaded
+        std::fs::create_dir_all(own.join("com.half.ulanziPlugin.tmp")).unwrap();
+        let host = || PluginHost::build(Weak::new(), &data, vec![own.clone(), ulanzi.clone()], data.clone(), 0, 0);
+
+        let h = host();
+        let uuids = || h.inner.lock().plugins.keys().cloned().collect::<Vec<_>>();
+        assert_eq!(uuids(), ["com.mine", "com.theirs"]);
+        assert_eq!(h.inner.lock().plugins["com.mine"].dir, own.join("com.mine.ulanziPlugin"), "own folder first");
+        assert_eq!(h.plugin_of("com.mine.act").map(|(u, _)| u).as_deref(), Some("com.mine"));
+
+        assert!(h.uninstall("com.theirs").is_err(), "Ulanzi Studio's plugins are uninstalled there");
+        assert!(h.uninstall("com.none").is_err());
+        h.uninstall("com.mine").unwrap();
+        assert!(!own.join("com.mine.ulanziPlugin").exists());
+        assert!(!own.join("com.mine.ulanziPlugin.old").exists());
+        assert!(ulanzi.join("com.mine.ulanziPlugin").exists(), "Ulanzi Studio's copy stays");
+        assert_eq!(uuids(), ["com.theirs"]);
+        assert!(h.plugin_of("com.mine.act").is_none());
+
+        // a restart does not bring the copy in Ulanzi Studio's folder back
+        let h2 = host();
+        assert_eq!(h2.inner.lock().plugins.keys().collect::<Vec<_>>(), ["com.theirs"]);
+        std::fs::remove_dir_all(data).unwrap();
     }
 }

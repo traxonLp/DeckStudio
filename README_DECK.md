@@ -9,7 +9,7 @@ Aktionen, Helligkeit, kleines Fenster (Uhr/Statistik/Bild) und automatischer Pro
 danach **Starten**. `/S` installiert ohne Fenster, `/P` mit Fortschritt, aber ohne Klick (so nutzt es das
 Self-Update). Das Setup installiert die
 App und den Hintergrunddienst `deckd`, der ab dann bei der Anmeldung startet (Symbol im Infobereich, Autostart
-über `HKCU\…\Run`). Der Startmenü-Eintrag oder ein Klick auf das Symbol öffnet das Fenster; dieselbe
+über `HKCU\…\Run`; ausschalten unter **Über Deck Studio → Autostart**, das bleibt auch nach Updates aus). Der Startmenü-Eintrag oder ein Klick auf das Symbol öffnet das Fenster; dieselbe
 Oberfläche gibt es im Browser unter `http://127.0.0.1:8200`. Node.js für die Plugins ist dabei.
 
 Ulanzi Studio muss beendet sein (beide Programme würden sich um das Display streiten; Deck Studio

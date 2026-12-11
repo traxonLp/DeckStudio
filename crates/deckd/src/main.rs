@@ -12,6 +12,7 @@
 
 mod actions;
 mod anim;
+mod autostart;
 mod clock;
 mod config;
 mod datasrc;
