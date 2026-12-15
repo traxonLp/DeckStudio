@@ -240,12 +240,9 @@ impl SelfUpdater {
     }
 
     pub fn install(&self) -> anyhow::Result<Value> {
-        let rel = self
-            .release
-            .lock()
-            .clone()
-            .filter(|_| self.available())
-            .ok_or_else(|| anyhow!(i18n::tr("Kein Update verfügbar")))?;
+        // one lock, released at the end of the statement: available() locks `release` again (not reentrant)
+        let rel = self.release.lock().clone();
+        let rel = rel.filter(|_| self.available()).ok_or_else(|| anyhow!(i18n::tr("Kein Update verfügbar")))?;
         if self.busy() {
             return Ok(self.job.lock().clone());
         }
@@ -365,6 +362,23 @@ mod tests {
         std::fs::write(&tmp, b"Deck Studio Signaturtest!\n").unwrap();
         assert!(verify(&tmp, &sig, &pk).is_err());
         let _ = std::fs::remove_file(tmp);
+    }
+
+    /// install() used to hold the `release` lock while asking available(), which locks it again: the HTTP thread
+    /// hung for good and the update never started (2.4.0 – 2.5.5). A release that is not newer must simply fail.
+    #[test]
+    fn install_does_not_deadlock() {
+        let base = std::env::temp_dir().join(format!("deckd-installtest-{}", std::process::id()));
+        let up = SelfUpdater::new(Paths::at(base.clone()));
+        *up.release.lock() = Some(json!({"version": VERSION, "asset": {"size": 1}}));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(up.install().is_err()).unwrap());
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(5)),
+            Ok(true),
+            "install() hangs or accepted an old release"
+        );
+        let _ = std::fs::remove_dir_all(base);
     }
 
     #[test]
