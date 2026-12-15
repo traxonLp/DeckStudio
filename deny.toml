@@ -1,0 +1,60 @@
+# cargo deny check (CI, .github/workflows/ci.yml): known vulnerabilities, licenses and sources of all dependencies.
+# Only the targets we ship: the Windows app and the UI in WebAssembly.
+[graph]
+targets = ["x86_64-pc-windows-msvc", "wasm32-unknown-unknown"]
+all-features = true
+
+# RustSec advisory database: vulnerabilities fail the check, unmaintained crates only where we use them directly
+[advisories]
+unmaintained = "workspace"
+# Every entry says why it does not affect Deck Studio. Remove it once the crate is upgraded.
+ignore = [
+    # zip 2.x: all of these concern ZipArchive::extract / ZipStreamReader, Unix permissions and symlinks or AES.
+    # We only read entries by index and check enclosed_name ourselves (deckd faces.rs, market.rs, plugins.rs),
+    # run on Windows and build zip without the aes-crypto feature. Fixed only in newer majors (zip 9).
+    { id = "RUSTSEC-2026-0367", reason = "zip: extract() not used, Unix SUID bits" },
+    { id = "RUSTSEC-2026-0368", reason = "zip: extract() not used, symlinks" },
+    { id = "RUSTSEC-2026-0369", reason = "zip: extract()/ZipStreamReader not used" },
+    { id = "RUSTSEC-2026-0429", reason = "zip: extract() not used" },
+    { id = "RUSTSEC-2026-0545", reason = "zip: built without AES" },
+    { id = "RUSTSEC-2026-0548", reason = "zip: ZipStreamReader not used" },
+    # unmaintained without a safe upgrade yet: replacing them is its own piece of work
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, no replacement chosen yet" },
+    { id = "RUSTSEC-2026-0206", reason = "rustybuzz unmaintained, comes with resvg 0.45" },
+]
+
+# Licenses compatible with shipping Deck Studio under MIT
+[licenses]
+allow = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "0BSD",
+    "ISC",
+    "Zlib",
+    "BSL-1.0",
+    "CC0-1.0",
+    "Unlicense",
+    "Unicode-3.0",
+    # file-level copyleft: changes to those files would have to be shared, using them is fine
+    "MPL-2.0",
+    # Mozilla's root certificates (webpki-root-certs)
+    "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.9
+
+[licenses.private]
+ignore = true
+
+# Duplicate versions are normal in a Tauri app. Path dependencies between our own crates count as wildcards;
+# that only matters for publishing to crates.io, which we do not do.
+[bans]
+multiple-versions = "allow"
+wildcards = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

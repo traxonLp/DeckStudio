@@ -20,6 +20,7 @@ use crate::wallpapers as wp;
 use crate::{paths, plugins};
 
 const README: &[u8] = include_bytes!("../../../README_DECK.md");
+const README_EN: &[u8] = include_bytes!("../../../README_DECK.en.md");
 const MAX_BODY: usize = 512 << 20;
 
 /// Origins of the Deck Studio app window (Tauri) besides our own pages.
@@ -293,6 +294,7 @@ fn get(app: &App, path: &str, q: &HashMap<String, String>) -> anyhow::Result<Out
     Ok(match path {
         "/" | "/app" | "/app/" => ui_file("index.html"),
         "/README_DECK.md" => bytes_out("text/plain; charset=utf-8", README.to_vec()),
+        "/README_DECK.en.md" => bytes_out("text/plain; charset=utf-8", README_EN.to_vec()),
         p if p.starts_with("/app/") => ui_file(&p["/app/".len()..]),
         "/api/state" => json_out(200, st.state(qi("since"))),
         "/api/plugins" => json_out(
@@ -682,7 +684,9 @@ mod tests {
         assert_eq!(check(Method::GET, "/api/state", &[("cookie", &cookie)], ""), Gate::Pass);
         assert_eq!(check(Method::GET, "/api/state", &[], &format!("token={TOKEN}")), Gate::Pass);
         // our pages, plugin files, icons and wallpapers stay open
-        for path in ["/", "/app/style.css", "/README_DECK.md", "/plugins/x/icon.png", "/icons/a.png"] {
+        for path in
+            ["/", "/app/style.css", "/README_DECK.md", "/README_DECK.en.md", "/plugins/x/icon.png", "/icons/a.png"]
+        {
             assert_eq!(check(Method::GET, path, &[], ""), Gate::Pass, "{path}");
         }
     }

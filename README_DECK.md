@@ -3,6 +3,8 @@
 Spricht das D200 direkt über USB-HID an und ersetzt Ulanzi Studio: Profile, Seiten, Ordner,
 Aktionen, Helligkeit, kleines Fenster (Uhr/Statistik/Bild) und automatischer Profilwechsel pro App.
 
+(English version: [README_DECK.en.md](README_DECK.en.md))
+
 ## Start
 
 `DeckStudio-Setup.exe` aus dem neuesten Release ausführen (ohne Adminrechte): Sprache wählen, **Installieren**,
@@ -11,6 +13,11 @@ Self-Update). Das Setup installiert die
 App und den Hintergrunddienst `deckd`, der ab dann bei der Anmeldung startet (Symbol im Infobereich, Autostart
 über `HKCU\…\Run`; ausschalten unter **Über Deck Studio → Autostart**, das bleibt auch nach Updates aus). Der Startmenü-Eintrag oder ein Klick auf das Symbol öffnet das Fenster; dieselbe
 Oberfläche gibt es im Browser unter `http://127.0.0.1:8200`. Node.js für die Plugins ist dabei.
+
+Das Setup ist noch nicht signiert. Beim ersten Start kann Windows deshalb „Der Computer wurde durch Windows geschützt“
+zeigen: **Weitere Informationen** (dann steht dort `DeckStudio-Setup.exe` und „Unbekannter Herausgeber“), danach
+**Trotzdem ausführen**. Das ist nur einmal nötig: Updates lädt Deck Studio selbst und prüft sie gegen seinen
+eingebauten Schlüssel, SmartScreen fragt dabei nicht mehr.
 
 Ulanzi Studio muss beendet sein (beide Programme würden sich um das Display streiten; Deck Studio
 wartet automatisch, solange `UlanziDeck.exe` läuft). **Importieren → Ulanzi-Profile** übernimmt alle
@@ -66,7 +73,7 @@ Tastenkombination (`Win+Shift+S`, `Ctrl+F2`, `Alt+NumPad 1`), Medien, Programm/D
 (mit Argumenten), Website, Text tippen (inkl. Emoji), Befehl, Ordner/zurück, Seite vor/zurück,
 Seitenanzeige, Profil wechseln, Helligkeit, kleines Fenster, plus alle Aktionen installierter Ulanzi-Plugins.
 
-**Eigene Anzeige** (kleines Fenster, Anzeige „Eigene Uhr“): Deck Studio zeichnet die breite Taste selbst, aus einem
+**Eigene Anzeige** (kleines Fenster, Anzeige „Eigene Anzeige“): Deck Studio zeichnet die breite Taste selbst, aus einem
 SVG-Design mit Platzhaltern für Uhrzeit, Einstellungen und Werte aus Datenquellen (JSON oder Text aus dem Netz oder aus
 einer Datei). Gesendet wird jede Minute, mit „Sekunden anzeigen“ jede Sekunde, und sobald neue Daten da sind (nur diese
 Taste, ohne Flackern). Alles Weitere: [WATCHFACES.md](WATCHFACES.md).
@@ -85,7 +92,7 @@ keinen eigenen Code und laufen deshalb nicht.
 
 **Marketplace**: öffentlicher Katalog `www.ulanzistudio.com/product/list` (Plugins, Profile, Icon-Pakete).
 Plugins landen in `plugins\`, Profile werden importiert, Icon-Pakete in `iconpacks\`
-(Button „Aus Icon-Paket“).
+(Link „Icon-Paket“ im Tasten-Editor).
 
 ## Deck-Studio-Updates
 

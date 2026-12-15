@@ -32,3 +32,9 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
+      # known vulnerabilities, licenses and sources of the dependencies (deny.toml)
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - name: Dependencies
+        run: cargo deny check

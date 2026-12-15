@@ -26,6 +26,13 @@ Open the UI from the Start menu or in a browser at `http://127.0.0.1:8200`.
 
 Ulanzi Studio must not be running while Deck Studio uses the device.
 
+### Windows SmartScreen
+
+The setup is not code-signed yet, so on the first start Windows may show **“Windows protected your PC”**. Click
+**More info** (the dialog then shows `DeckStudio-Setup.exe` and *Unknown publisher*), then **Run anyway**. Only do
+this for the file you downloaded from the release page above. This is only needed once: later updates are downloaded
+by Deck Studio itself and checked against its built-in signing key, so SmartScreen does not ask again.
+
 ## Building
 
 Requirements: Rust (version from `rust-toolchain.toml`), [trunk](https://trunkrs.dev), and `cargo-tauri` for the
@@ -62,7 +69,8 @@ app icons (`crates/studio/icons`) and the logo files of the UI.
 | `wallpaper-render` | Wallpaper generator |
 | `brand` | Writes the logo and icon files from `branding/src` |
 
-Detailed documentation on usage, plugins, updates and the protocol (in German): [README_DECK.md](README_DECK.md).
+Detailed documentation on usage, plugins, updates and the protocol: [README_DECK.en.md](README_DECK.en.md)
+(German: [README_DECK.md](README_DECK.md)). Building your own displays: [WATCHFACES.md](WATCHFACES.md) (in German).
 
 ## Notes
 

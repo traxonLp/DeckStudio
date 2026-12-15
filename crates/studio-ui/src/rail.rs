@@ -595,7 +595,7 @@ fn AboutFly() -> impl IntoView {
                     <dd><AutostartSwitch about /></dd>
                 </dl>
                 <div class="row">
-                    <button on:click=move |_| { let _ = window().open_with_url_and_target("/README_DECK.md", "_blank"); }>{tr("Anleitung")}</button>
+                    <button on:click=move |_| { let _ = window().open_with_url_and_target(manual(), "_blank"); }>{tr("Anleitung")}</button>
                     <button on:click=move |_| api::post_bg("/api/open-data", json!({}))>{tr("Datenordner")}</button>
                     <button on:click=move |_| st.over.set(Over::Upd)>"Updates"</button>
                     <button on:click=move |_| crate::tour::use_tour().start()>{tr("Tour starten")}</button>
@@ -603,6 +603,11 @@ fn AboutFly() -> impl IntoView {
             </div>
         </div>
     }
+}
+
+/// The manual in the UI language (deckd serves both files from the repo root).
+fn manual() -> &'static str {
+    if i18n::get() == Lang::De { "/README_DECK.md" } else { "/README_DECK.en.md" }
 }
 
 /// Start Deck Studio with Windows (crates/deckd/src/autostart.rs). Shows what deckd reports; a click switches it.
