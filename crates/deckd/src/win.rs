@@ -5,7 +5,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 
-use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{BOOL, CloseHandle, FILETIME, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -16,12 +16,13 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::{
-    GetSystemTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    GetProcessTimes, GetSystemTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowThreadProcessId, MB_ICONERROR, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND,
-    MessageBoxW, SW_SHOWNORMAL,
+    EnumWindows, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, MB_ICONERROR,
+    MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND, MessageBoxW, SW_SHOWNORMAL,
 };
 
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -58,8 +59,8 @@ pub fn is_running(exe_name_lower: &str) -> bool {
     process_names().iter().any(|n| n == exe_name_lower)
 }
 
-/// Full path of the exe owning the foreground window.
-pub fn foreground_exe() -> Option<PathBuf> {
+/// The process owning the foreground window.
+pub fn foreground_pid() -> Option<u32> {
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd.is_null() {
@@ -67,7 +68,57 @@ pub fn foreground_exe() -> Option<PathBuf> {
         }
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, &mut pid);
-        exe_of_pid(pid)
+        Some(pid)
+    }
+}
+
+/// Full path of the exe owning the foreground window.
+pub fn foreground_exe() -> Option<PathBuf> {
+    exe_of_pid(foreground_pid()?)
+}
+
+/// The processes with a visible window, each once, with the title of the topmost one that has a title.
+pub fn windows() -> Vec<(u32, String)> {
+    unsafe extern "system" fn add(hwnd: HWND, out: LPARAM) -> BOOL {
+        let mut pid = 0u32;
+        let mut title = [0u16; 256];
+        let (out, n) = unsafe {
+            let mut n = 0;
+            if IsWindowVisible(hwnd) != 0 {
+                GetWindowThreadProcessId(hwnd, &mut pid);
+                n = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32).max(0) as usize;
+            }
+            (&mut *(out as *mut Vec<(u32, String)>), n)
+        };
+        if pid == 0 {
+            return 1;
+        }
+        let title = String::from_utf16_lossy(&title[..n]);
+        match out.iter_mut().find(|(p, _)| *p == pid) {
+            Some((_, t)) if t.is_empty() => *t = title,
+            Some(_) => {}
+            None => out.push((pid, title)),
+        }
+        1
+    }
+    let mut out: Vec<(u32, String)> = Vec::new();
+    unsafe { EnumWindows(Some(add), &mut out as *mut Vec<(u32, String)> as LPARAM) };
+    out
+}
+
+/// When a running process was started (None: it ended, or Windows does not tell).
+pub fn started(pid: u32) -> Option<std::time::SystemTime> {
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let [mut created, mut exited, mut kernel, mut user] = std::mem::zeroed::<[FILETIME; 4]>();
+        let ok = GetProcessTimes(h, &mut created, &mut exited, &mut kernel, &mut user);
+        CloseHandle(h);
+        // an ended process that someone still holds a handle to has an exit time
+        let ft = |f: FILETIME| (f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64;
+        (ok != 0 && ft(exited) == 0).then(|| crate::game::from_filetime(ft(created)))
     }
 }
 

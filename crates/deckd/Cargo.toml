@@ -47,6 +47,11 @@ indexmap = "2"
 webp = { version = "0.3.1", default-features = false }
 wallpaper-render = { path = "../wallpaper-render", features = ["embed-fonts"] }
 
+# COM and WinRT: graphics cards (sensors.rs), media controls (media.rs). The version Tauri brings along anyway
+[dependencies.windows]
+version = "0.62"
+features = ["Foundation", "Foundation_Collections", "Media_Control", "Storage_Streams", "Win32_Graphics_DXCore"]
+
 [dependencies.windows-sys]
 version = "0.59"
 features = [
@@ -58,6 +63,7 @@ features = [
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_JobObjects",
   "Win32_System_LibraryLoader",
+  "Win32_System_Performance",
   "Win32_System_SystemInformation",
   "Win32_System_Threading",
   "Win32_UI_Input_KeyboardAndMouse",

@@ -60,6 +60,8 @@ pub struct Tile {
     pub label_size: f64,
     /// "bottom", "top" or "center"
     pub label_pos: String,
+    /// of icon and label with their shadows, 0…100 %
+    pub opacity: f64,
     /// darken the key, 0…90 %
     pub dim: f64,
 }
@@ -77,6 +79,7 @@ impl Default for Tile {
             label: String::new(),
             label_size: 12.0,
             label_pos: "bottom".into(),
+            opacity: 100.0,
             dim: 0.0,
         }
     }
@@ -150,6 +153,7 @@ impl Tile {
             label: text(&v["label"], ""),
             label_size: num(&v["labelSize"], d.label_size),
             label_pos: text(&v["labelPos"], &d.label_pos),
+            opacity: num(&v["opacity"], d.opacity),
             dim: num(&v["dim"], d.dim),
         }
     }
@@ -159,7 +163,7 @@ impl Tile {
             "icon": self.icon.as_ref().map(|i| json!({"name": i.name, "code": i.code, "style": i.style})),
             "color": self.color, "size": self.size, "dx": self.dx, "dy": self.dy, "shadow": self.shadow,
             "invert": self.invert, "label": self.label, "labelSize": self.label_size, "labelPos": self.label_pos,
-            "dim": self.dim,
+            "opacity": self.opacity, "dim": self.dim,
         })
     }
 }
@@ -253,6 +257,7 @@ mod tests {
         let p = Project::parse(old).unwrap();
         assert_eq!(p.tiles.len(), N);
         assert_eq!(p.tiles[0].size, 60.0);
+        assert_eq!(p.tiles[0].opacity, 100.0); // did not exist then
         assert_eq!(p.tiles[0].icon.as_ref().unwrap().code, 0xf04b);
         assert_eq!(p.tiles[1], Tile::default());
         assert_eq!(p.image.as_deref(), Some("data:image/png;base64,AAAA"));

@@ -479,6 +479,22 @@ button.reset:hover { color:#fff; border-color:var(--line); transform:rotate(-180
 .wps.faces.key .wp img, .wps.faces.key .wp .go { aspect-ratio:1; }
 .wp.broken img { opacity:.3; }
 .wp.broken { cursor:default; }
+.wp .plus { aspect-ratio:432/196; display:flex; align-items:center; justify-content:center; color:var(--muted); outline:1px dashed var(--line2); transition:outline-color .15s, color .15s; }
+.wps.faces.key .wp .plus { aspect-ratio:1; }
+.wp.add:hover .plus { outline-color:var(--line3); color:#fff; }
+/* folded: making and passing on displays */
+.tools > summary { cursor:pointer; list-style:none; transition:color .15s; }
+.tools > summary::-webkit-details-marker { display:none; }
+.tools > summary:hover { color:#fff; }
+.tools > summary i { font-size:8px; transition:transform .2s var(--ease); }
+.tools[open] > summary { margin-bottom:6px; }
+.tools[open] > summary i { transform:rotate(90deg); }
+.tools .mi { display:flex; align-items:center; gap:12px; padding:8px 6px; color:var(--fg); text-decoration:none; cursor:pointer; transition:background-color .15s; }
+.tools .mi:hover { background:rgba(255,255,255,.05); }
+.tools .mi i { width:16px; text-align:center; color:var(--muted); }
+.tools .mi:hover i { color:#fff; }
+.tools .mi b { display:block; font-size:10.5px; font-weight:500; color:#fff; }
+.tools .mi small { color:var(--muted); font-size:9.5px; }
 .hint.warn, .srcs .warn { color:var(--warn); }
 .srcs { display:flex; flex-direction:column; gap:5px; font-size:9.5px; }
 .srcs .src { display:flex; gap:10px; justify-content:space-between; color:var(--muted); min-width:0; }
@@ -540,7 +556,12 @@ body.blurred #titlebar .tb-mid { opacity:.55; }
 .card img { width:48px; height:48px; object-fit:contain; background:#000; flex-shrink:0; }
 .card .nm { font-weight:700; color:#fff; text-transform:uppercase; letter-spacing:.08em; } .card .au { color:var(--dim); font-size:9.5px; }
 .card .ov { color:var(--muted); font-size:9.5px; max-height:5.4em; overflow:hidden; }
-.card .ft { display:flex; justify-content:space-between; align-items:center; margin-top:auto; }
+/* status and buttons side by side if both fit, else the buttons below; a button never breaks or shrinks */
+.card .ft { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:6px 10px; margin-top:auto; }
+.card .ft .ok:empty { display:none; }
+.card .ft .row { flex-wrap:nowrap; align-items:center; margin-left:auto; }
+.card .ft .row > button { white-space:nowrap; }
+.card .ft .row > button.i { flex:0 0 28px; }
 .card .ok { color:#fff; font-size:9px; text-transform:uppercase; letter-spacing:.12em; }
 .info { width:min(720px, 94vw) !important; height:auto !important; max-height:90vh; overflow-y:auto; }
 .info > * { flex-shrink:0; }

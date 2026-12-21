@@ -75,7 +75,8 @@ Seitenanzeige, Profil wechseln, Helligkeit, kleines Fenster, plus alle Aktionen 
 
 **Eigene Anzeige** (kleines Fenster, Anzeige „Eigene Anzeige“): Deck Studio zeichnet die breite Taste selbst, aus einem
 SVG-Design mit Platzhaltern für Uhrzeit, Einstellungen und Werte aus Datenquellen (JSON oder Text aus dem Netz oder aus
-einer Datei). Gesendet wird jede Minute, mit „Sekunden anzeigen“ jede Sekunde, und sobald neue Daten da sind (nur diese
+einer Datei, Auslastung des PCs, laufende Musik oder Videos, Spielzeit des laufenden Spiels). Mit einem zweiten Design
+wechselt ein Druck auf die Taste zwischen beiden. Gesendet wird jede Minute, mit „Sekunden anzeigen“ jede Sekunde, und sobald neue Daten da sind (nur diese
 Taste, ohne Flackern). Alles Weitere: [WATCHFACES.md](WATCHFACES.md).
 
 ## Ulanzi-Plugins und Marketplace

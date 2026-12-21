@@ -110,6 +110,8 @@ pub struct Store {
     pub faces_loaded: StoredValue<bool>,
     /// bumped after an import: preview images of displays load again
     pub face_bust: RwSignal<u32>,
+    /// bumped by deckd when a display has new data or shows its other view: the keys load their picture again
+    pub face_tick: RwSignal<u32>,
     /// a display with the same id is installed: the file and the question, until the user decides
     pub face_ask: RwSignal<Option<(web_sys::File, String)>, LocalStorage>,
     /// /api/market (Null until the marketplace is opened)
@@ -153,6 +155,7 @@ impl Store {
             faces: RwSignal::new(Vec::new()),
             faces_loaded: StoredValue::new(false),
             face_bust: RwSignal::new(0),
+            face_tick: RwSignal::new(0),
             face_ask: RwSignal::new_local(None),
             market: RwSignal::new(Value::Null),
             preferred: StoredValue::new(None),
@@ -388,6 +391,7 @@ impl Store {
                 self.log(t, false, e["toast"].as_bool().unwrap_or(false), None);
             }
             "plugin_key" => self.bust.update(|b| *b += 1),
+            "face" => self.face_tick.update(|n| *n = n.wrapping_add(1)),
             // changed in another window (or this one): show this page in the new language
             // (events are replayed on load, so ask for the current language instead of trusting this one)
             "language" => spawn_local(async {

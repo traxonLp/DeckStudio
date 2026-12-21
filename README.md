@@ -70,7 +70,8 @@ app icons (`crates/studio/icons`) and the logo files of the UI.
 | `brand` | Writes the logo and icon files from `branding/src` |
 
 Detailed documentation on usage, plugins, updates and the protocol: [README_DECK.en.md](README_DECK.en.md)
-(German: [README_DECK.md](README_DECK.md)). Building your own displays: [WATCHFACES.md](WATCHFACES.md) (in German).
+(German: [README_DECK.md](README_DECK.md)). Building your own displays: [WATCHFACES.en.md](WATCHFACES.en.md)
+(German: [WATCHFACES.md](WATCHFACES.md)).
 
 ## Notes
 

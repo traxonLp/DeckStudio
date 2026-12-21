@@ -4,6 +4,7 @@
 //! ```text
 //! face.json    name, settings, data sources
 //! face.svg     the design with placeholders
+//! alt.svg      optional second view, a press on the key switches between the two
 //! preview.png  optional picture for the selection
 //! assets\…     optional images face.svg links to (relative paths, nothing else can be loaded)
 //! ```
@@ -48,6 +49,8 @@ pub struct Face {
     /// face.json as written (unknown fields kept, they are ignored)
     pub meta: Value,
     pub svg: String,
+    /// the second view (alt.svg)
+    pub alt: Option<String>,
     pub sources: Vec<SourceDef>,
     /// what is wrong but not fatal (a broken source, a bad setting): logged, the rest still works
     pub problems: Vec<String>,
@@ -121,8 +124,11 @@ fn file_name(p: &Path) -> String {
 
 /// Load the display in `dir`. A folder with only face.svg is a display without sources.
 pub fn load(dir: &Path, id: &str) -> Result<Face, String> {
-    let svg = String::from_utf8(read_limited(&dir.join("face.svg"), MAX_SVG)?)
-        .map_err(|_| "face.svg ist kein UTF-8".to_string())?;
+    let svg = |name: &str| {
+        String::from_utf8(read_limited(&dir.join(name), MAX_SVG)?).map_err(|_| format!("{name} ist kein UTF-8"))
+    };
+    let alt = if dir.join("alt.svg").is_file() { Some(svg("alt.svg")?) } else { None };
+    let svg = svg("face.svg")?;
     let jp = dir.join("face.json");
     let meta: Value = if jp.is_file() {
         serde_json::from_slice(&read_limited(&jp, MAX_SVG)?).map_err(|e| format!("face.json: {e}"))?
@@ -130,7 +136,7 @@ pub fn load(dir: &Path, id: &str) -> Result<Face, String> {
         json!({})
     };
     let (sources, problems) = check(&meta)?;
-    Ok(Face { id: id.to_string(), dir: dir.to_path_buf(), meta, svg, sources, problems })
+    Ok(Face { id: id.to_string(), dir: dir.to_path_buf(), meta, svg, alt, sources, problems })
 }
 
 impl Face {
@@ -175,8 +181,10 @@ impl Face {
             "author": self.meta["author"].as_str().unwrap_or(""),
             "version": self.meta["version"].as_str().unwrap_or(""),
             "size": self.size(),
+            "alt": self.alt.is_some(),
             "settings": self.meta["settings"].as_array().cloned().unwrap_or_default(),
             "sources": self.sources.iter().map(|s| s.id.clone()).collect::<Vec<_>>(),
+            "sensors": self.sources.iter().filter_map(SourceDef::sensor).collect::<Vec<_>>(),
             "hosts": hosts,
             "local_hosts": local_hosts,
             "preview": self.dir.join("preview.png").is_file(),
@@ -197,8 +205,8 @@ pub enum Import {
     Exists(Value),
 }
 
-/// The installed displays, loaded on demand and reloaded when face.json or face.svg change on disk (an
-/// author edits the folder, the key follows within a second).
+/// The installed displays, loaded on demand and reloaded when face.json, face.svg or alt.svg change on disk
+/// (an author edits the folder, the key follows within a second).
 pub struct Faces {
     root: PathBuf,
     cache: Mutex<HashMap<String, (Stamp, Arc<Face>)>>,
@@ -206,11 +214,11 @@ pub struct Faces {
     local: Mutex<HashSet<String>>,
 }
 
-type Stamp = [Option<(SystemTime, u64)>; 2];
+type Stamp = [Option<(SystemTime, u64)>; 3];
 
 fn stamp(dir: &Path) -> Stamp {
     let st = |n: &str| std::fs::metadata(dir.join(n)).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
-    [st("face.json"), st("face.svg")]
+    [st("face.json"), st("face.svg"), st("alt.svg")]
 }
 
 impl Faces {
@@ -322,6 +330,7 @@ impl Faces {
         if svg.len() as u64 > MAX_SVG {
             anyhow::bail!(i18n::tr("face.svg ist zu groß (max. 256 KB)."));
         }
+        let alt = files.iter().find(|(p, _)| p == "alt.svg").map(|(_, d)| d.as_slice());
         let (_, problems) = check(&meta).map_err(anyhow::Error::msg)?;
         if !problems.is_empty() {
             anyhow::bail!("face.json: {}", problems.join("; "));
@@ -329,7 +338,9 @@ impl Faces {
         let dest = self.root.join(&id);
         if dest.join("face.svg").is_file() {
             let old = load(&dest, &id).ok();
-            let same = old.as_ref().is_some_and(|o| o.svg.as_bytes() == svg && o.meta == meta);
+            let same = old.as_ref().is_some_and(|o| {
+                o.svg.as_bytes() == svg && o.alt.as_ref().map(|a| a.as_bytes()) == alt && o.meta == meta
+            });
             if same || id.starts_with("custom-") && old.is_some() {
                 return Ok(Import::Done(id));
             }
@@ -356,7 +367,10 @@ impl Faces {
                 std::fs::write(&p, d)?;
             }
             let face = load(&tmp, &id).map_err(anyhow::Error::msg)?;
-            test_render(&face)?;
+            test_render(&face, "face.svg", &face.svg)?;
+            if let Some(alt) = &face.alt {
+                test_render(&face, "alt.svg", alt)?;
+            }
             if dest.exists() {
                 let old = self.root.join(format!(".old-{}", uuid::Uuid::new_v4().simple()));
                 std::fs::rename(&dest, &old)?;
@@ -400,6 +414,10 @@ impl Faces {
         z.write_all(&serde_json::to_vec_pretty(&meta)?)?;
         z.start_file("face.svg", o)?;
         z.write_all(face.svg.as_bytes())?;
+        if let Some(alt) = &face.alt {
+            z.start_file("alt.svg", o)?;
+            z.write_all(alt.as_bytes())?;
+        }
         if let Ok(p) = std::fs::read(face.dir.join("preview.png")) {
             z.start_file("preview.png", o)?;
             z.write_all(&p)?;
@@ -412,6 +430,27 @@ impl Faces {
         }
         z.finish()?;
         Ok(buf.into_inner())
+    }
+
+    /// Give an installed display a second view (an SVG), or take it away (`None`).
+    pub fn set_alt(&self, id: &str, svg: Option<&[u8]>) -> anyhow::Result<()> {
+        let face = self.get(id).map_err(anyhow::Error::msg)?;
+        let path = face.dir.join("alt.svg");
+        let Some(svg) = svg else {
+            if path.is_file() {
+                std::fs::remove_file(&path)?;
+            }
+            return Ok(());
+        };
+        if !looks_like_svg(svg) {
+            anyhow::bail!(i18n::tr("Das ist keine SVG-Datei."));
+        }
+        if svg.len() as u64 > MAX_SVG {
+            anyhow::bail!(i18n::trf!("{} ist zu groß (max. {} KB)", "alt.svg", MAX_SVG / 1024));
+        }
+        test_render(&face, "alt.svg", std::str::from_utf8(svg)?)?;
+        crate::config::write_atomic(&path, svg, false)?;
+        Ok(())
     }
 
     /// Remove an installed display. Keys that show it fall back to the built-in clock.
@@ -535,7 +574,7 @@ fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, PathBuf)>) {
     }
 }
 
-/// The files of a `.deckface` that belong to a display (face.json, face.svg, preview.png, assets/…), with
+/// The files of a `.deckface` that belong to a display (face.json, face.svg, alt.svg, preview.png, assets/…), with
 /// checked paths and sizes. A ZIP of the folder itself (`name/face.json`) is fine too.
 fn unzip(data: &[u8]) -> anyhow::Result<Vec<(String, Vec<u8>)>> {
     let mut z = zip::ZipArchive::new(Cursor::new(data))?;
@@ -562,7 +601,7 @@ fn unzip(data: &[u8]) -> anyhow::Result<Vec<(String, Vec<u8>)>> {
         }
         let raw = f.name().replace('\\', "/");
         let Some(rel) = raw.strip_prefix(&prefix) else { continue };
-        let wanted = matches!(rel, "face.json" | "face.svg" | "preview.png") || rel.starts_with("assets/");
+        let wanted = matches!(rel, "face.json" | "face.svg" | "alt.svg" | "preview.png") || rel.starts_with("assets/");
         if !wanted {
             continue;
         }
@@ -583,17 +622,18 @@ fn unzip(data: &[u8]) -> anyhow::Result<Vec<(String, Vec<u8>)>> {
     Ok(out)
 }
 
-/// Render the design once with empty data: a display that can not be drawn is not installed.
-fn test_render(face: &Face) -> anyhow::Result<()> {
+/// Render a design (`file`: its name for the message) once with empty data: a display that can not be drawn is
+/// not installed.
+fn test_render(face: &Face, file: &str, svg: &str) -> anyhow::Result<()> {
     let mut data = HashMap::new();
     for (k, v) in face.settings(&Map::new()) {
         data.insert(format!("setting.{k}"), v);
     }
     let (w, h) = crate::clock::dims(face.size());
-    let svg = crate::clock::fill(&face.svg, &chrono::Local::now(), false, false, &data);
+    let svg = crate::clock::fill(svg, &chrono::Local::now(), false, false, &data);
     crate::images::render_svg_sandboxed(svg.as_bytes(), w, h, Some(&face.dir))
         .map(|_| ())
-        .map_err(|e| anyhow::anyhow!(i18n::trf!("face.svg lässt sich nicht zeichnen: {}", e)))
+        .map_err(|e| anyhow::anyhow!(i18n::trf!("{} lässt sich nicht zeichnen: {}", file, e)))
 }
 
 #[cfg(test)]
@@ -607,6 +647,61 @@ mod tests {
         let d = std::env::temp_dir().join(format!("deckd-faces-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    /// The media and game example in WATCHFACES.md (.en.md) is there to be copied: it installs, draws and has no
+    /// problems.
+    #[test]
+    fn documented_example_installs() {
+        let root = tmp("doc");
+        let faces = Faces::new(root.clone());
+        for (doc, title, id) in [
+            (include_str!("../../../WATCHFACES.md"), "### Beispiel: Musik und Spielzeit", "musik-und-spiel"),
+            (include_str!("../../../WATCHFACES.en.md"), "### Example: music and playtime", "music-and-game"),
+        ] {
+            let part = doc.split(title).nth(1).unwrap();
+            let blocks: Vec<&str> = part.split("```").skip(1).step_by(2).take(3).collect();
+            let body = |i: usize| blocks[i].split_once('\n').unwrap().1.as_bytes();
+            let file = deckface(&[("face.json", body(0)), ("face.svg", body(1)), ("alt.svg", body(2))]);
+            assert!(matches!(faces.import(&file, "", false).unwrap(), Import::Done(_)));
+            let f = faces.get(id).unwrap().summary();
+            assert_eq!((&f["alt"], &f["sensors"]), (&json!(true), &json!(["media", "game"])));
+            assert_eq!(f["problems"], json!([]));
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn second_view_comes_goes_and_travels() {
+        let root = tmp("alt");
+        let faces = Faces::new(root.clone());
+        let alt = SVG.replace("{HH}", "alt");
+        let meta = br#"{"id": "two", "sources": [{"id": "pc", "type": "system"}]}"#;
+        let file =
+            |alt: &str| deckface(&[("face.json", meta), ("face.svg", SVG.as_bytes()), ("alt.svg", alt.as_bytes())]);
+        assert!(matches!(faces.import(&file(&alt), "", false).unwrap(), Import::Done(_)));
+        let f = faces.get("two").unwrap();
+        assert_eq!(f.alt.as_deref(), Some(alt.as_str()));
+        assert_eq!((&f.summary()["alt"], &f.summary()["sensors"]), (&json!(true), &json!(["system"])));
+        // another second view is another version of the display, the same one is not
+        assert!(matches!(faces.import(&file(&alt), "", false).unwrap(), Import::Done(_)));
+        assert!(matches!(faces.import(&file(SVG), "", false).unwrap(), Import::Exists(_)));
+        let names: Vec<String> =
+            unzip(&faces.export("two", &Map::new()).unwrap()).unwrap().into_iter().map(|f| f.0).collect();
+        assert_eq!(names, ["face.json", "face.svg", "alt.svg"]);
+
+        faces.set_alt("two", None).unwrap();
+        assert!(faces.get("two").unwrap().alt.is_none());
+        // a broken one is refused, the display stays as it is
+        assert!(faces.set_alt("two", Some(b"<svg xmlns=")).is_err());
+        assert!(faces.set_alt("two", Some(b"text")).is_err());
+        assert!(faces.get("two").unwrap().alt.is_none());
+        faces.set_alt("two", Some(alt.as_bytes())).unwrap();
+        assert!(faces.get("two").unwrap().alt.is_some());
+        // a display whose second view can not be drawn is not installed
+        let bad = deckface(&[("face.json", br#"{"id": "bad"}"#), ("face.svg", SVG.as_bytes()), ("alt.svg", b"<svg>")]);
+        assert!(faces.import(&bad, "", false).is_err() && faces.get("bad").is_err());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     fn deckface(files: &[(&str, &[u8])]) -> Vec<u8> {

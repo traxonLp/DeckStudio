@@ -227,15 +227,33 @@ fn KeyPane() -> impl IntoView {
             ^ a["seconds"].as_bool().unwrap_or(false) as usize;
         set_timeout(move || clock_sig.set(h), std::time::Duration::from_millis(800));
     });
+    // like the key itself (deck.rs): swap the picture in once it is decoded, it can change every second
+    let clock_url = RwSignal::new(String::new());
+    let shows_face = Memo::new(move |_| model::is_face(&v.get()["action"], &st.key.get()));
+    Effect::new(move |_| {
+        if !shows_face.get() {
+            clock_url.set(String::new());
+            return;
+        }
+        let (page, key) = (st.page.get(), st.key.get());
+        let url = format!("/api/clock.png?page={page}&key={key}&s={}&p={}", clock_sig.get(), st.face_tick.get());
+        let Ok(img) = web_sys::HtmlImageElement::new() else { return };
+        img.set_src(&url);
+        spawn_local(async move {
+            let ok = wasm_bindgen_futures::JsFuture::from(img.decode()).await.is_ok();
+            // another key may have been selected meanwhile
+            if ok && st.key.get_untracked() == key && st.page.get_untracked() == page {
+                clock_url.try_set(url);
+            }
+        });
+    });
     let prev = move || {
         let v = v.get();
         let a = &v["action"];
         if model::is_face(a, &st.key.get()) {
-            let h = clock_sig.get();
             format!(
-                "background-image:url(/api/clock.png?page={}&key={}&s={h});background-size:contain;background-repeat:no-repeat;background-position:center",
-                st.page.get(),
-                st.key.get()
+                "background-image:url({});background-size:contain;background-repeat:no-repeat;background-position:center",
+                clock_url.get()
             )
         } else if !s(&v, "icon").is_empty() {
             format!("background-image:url(/icons/{})", s(&v, "icon"))
@@ -879,6 +897,7 @@ fn ActionFields(v: Memo<Value>) -> impl IntoView {
                                 on_change=move |v: String| set("mode", json!(v.parse::<i64>().unwrap_or(1)))
                             />
                         </label>
+                        {(cur == 0).then(|| crate::gpu::select(st))}
                         {(cur == 2).then(|| hint(tr("Bei „Hintergrundbild“ wird das Bild der Taste gezeigt (breit, 2 Felder).")))}
                     }
                         .into_any()

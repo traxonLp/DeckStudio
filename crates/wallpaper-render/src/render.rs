@@ -620,8 +620,26 @@ pub fn compose(p: &Project, i: usize, bg: &Pixmap, ov: &Overlay) -> Pixmap {
         }
         inv
     });
+    let k = ((d.opacity / 100.0).clamp(0.0, 1.0) * 255.0).round() as u32;
+    let plain = (k < 255).then(|| ctx.clone());
     for pm in [ov.layer.as_ref(), inv.as_ref()].into_iter().flatten() {
         over(&mut ctx, pm);
+    }
+    // opacity of the whole overlay: a mix of the key with and without it, so the shadow does not show through
+    // the icon
+    if let Some(plain) = plain {
+        for (px, p) in ctx.pixels_mut().iter_mut().zip(plain.pixels()) {
+            let mix = |a: u8, b: u8| ((a as u32 * k + b as u32 * (255 - k) + 127) / 255) as u8;
+            let a = mix(px.alpha(), p.alpha());
+            let c = |x: u8, y: u8| mix(x, y).min(a);
+            *px = PremultipliedColorU8::from_rgba(
+                c(px.red(), p.red()),
+                c(px.green(), p.green()),
+                c(px.blue(), p.blue()),
+                a,
+            )
+            .expect("premultiplied");
+        }
     }
     ctx
 }
@@ -721,6 +739,27 @@ mod tests {
         let c = inv.pixel(98, 98).unwrap();
         assert!((c.red() as i32 - 127).abs() <= 1, "{}", c.red());
         assert_eq!(inv.pixel(3, 3).unwrap().red(), 128);
+    }
+
+    #[test]
+    fn opacity_lets_the_picture_through() {
+        let fonts = Fonts::embedded();
+        let mut p = Project { bg_color: "#404040".into(), ..Project::default() };
+        p.tiles[0].icon = Some(Icon { name: "square".into(), code: 0xf0c8, style: "solid".into() });
+        p.tiles[1] = p.tiles[0].clone();
+        p.tiles[1].invert = true;
+        let bg = background(&p, None);
+        // in the middle of the icon: white (or the inverted 191) over 64
+        let mut at = |i: usize, opacity: f64| {
+            p.tiles[i].opacity = opacity;
+            tile(&p, i, &bg, &fonts).pixel(98, 98).unwrap().red() as i32
+        };
+        for (i, opacity, want) in
+            [(0, 100.0, 255), (0, 50.0, 160), (0, 0.0, 64), (1, 100.0, 191), (1, 50.0, 128), (1, 0.0, 64)]
+        {
+            let got = at(i, opacity);
+            assert!((got - want).abs() <= 2, "key {i} at {opacity} %: {got}, not {want}");
+        }
     }
 
     #[test]

@@ -69,6 +69,7 @@ pub fn TopBar() -> impl IntoView {
             <label>
                 <span style="width:auto">{tr("Helligkeit")}</span>
                 <input
+                    id="bright"
                     type="range"
                     min="0"
                     max="100"
@@ -79,7 +80,7 @@ pub fn TopBar() -> impl IntoView {
                         st.edit(|c| c["brightness"] = json!(v));
                     }
                 />
-                <b>{move || bright().to_string()}</b>
+                <b id="brightV">{move || bright().to_string()}</b>
             </label>
         </div>
     }
@@ -188,8 +189,13 @@ fn Key(k: String) -> impl IntoView {
         if clock.get().is_none() {
             return;
         }
-        let url =
-            format!("/api/clock.png?page={}&key={k_url}&t={}&s={}", st.page.get(), clock_tick.get(), clock_sig.get());
+        let url = format!(
+            "/api/clock.png?page={}&key={k_url}&t={}&s={}&d={}",
+            st.page.get(),
+            clock_tick.get(),
+            clock_sig.get(),
+            st.face_tick.get()
+        );
         let Ok(img) = web_sys::HtmlImageElement::new() else { return };
         img.set_src(&url);
         spawn_local(async move {
@@ -237,7 +243,7 @@ fn Key(k: String) -> impl IntoView {
         let a = &v["action"];
         (is_wide && s(a, "type") == "smallwindow" && matches!(a["mode"].as_i64(), Some(0 | 1) | None)).then(|| {
             let t = if a["mode"].as_i64() == Some(0) {
-                "CPU · RAM".to_string()
+                "CPU · RAM · GPU".to_string()
             } else {
                 let d = js_sys::Date::new_0();
                 format!("{:02}:{:02}", d.get_hours(), d.get_minutes())

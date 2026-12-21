@@ -325,6 +325,7 @@ fn get(app: &App, path: &str, q: &HashMap<String, String>) -> anyhow::Result<Out
         },
         "/api/datasources" => json_out(200, st.data.status()),
         "/api/faces" => json_out(200, st.faces_list()),
+        "/api/gpus" => json_out(200, crate::sensors::gpu_list()),
         "/api/faces/status" => json_out(
             200,
             st.face_status(q.get("page").map_or("", String::as_str), q.get("key").map_or("3_2", String::as_str)),
@@ -453,6 +454,11 @@ fn post(app: &App, path: &str, q: &HashMap<String, String>, body: &[u8]) -> anyh
         "/api/faces/local" => {
             let b = body_json(body)?;
             st.faces.set_local(&s(&b, "id"), b["on"].as_bool().unwrap_or(false))?;
+            json_out(200, json!({"ok": true}))
+        }
+        // the second view of a display: an SVG, an empty body removes it
+        "/api/faces/alt" => {
+            st.faces.set_alt(qs("id").unwrap_or(""), (!body.is_empty()).then_some(body))?;
             json_out(200, json!({"ok": true}))
         }
         "/api/faces/open" => {

@@ -73,6 +73,8 @@ struct State {
     devlog: VecDeque<Value>,
     devseq: u64,
     dirty: BTreeSet<String>,
+    /// own displays switched to their second view: (page, key). Not saved, a restart begins with the first
+    alt: BTreeSet<(String, String)>,
 }
 
 type PngCacheKey = (PathBuf, Option<SystemTime>, bool);
@@ -107,6 +109,26 @@ fn pages_of(cfg: &Value, profile: &str) -> Vec<String> {
         .as_array()
         .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
         .unwrap_or_default()
+}
+
+/// The page that opens folder `page` (a normal page before another folder, else the profile's first page).
+/// None for a normal page: it is in the profile's list, nothing is above it.
+fn parent_page(cfg: &Value, profile: &str, page: &str) -> Option<String> {
+    let pages = pages_of(cfg, profile);
+    if pages.iter().any(|p| p == page) {
+        return None;
+    }
+    iter_actions(cfg)
+        .into_iter()
+        .filter(|(from, _, a)| {
+            sget(a, "type") == "folder"
+                && sget(a, "page") == page
+                && from != page
+                && sget(&cfg["pages"][from], "profile") == profile
+        })
+        .map(|(from, ..)| from)
+        .min_by_key(|from| !pages.contains(from))
+        .or_else(|| pages.first().cloned())
 }
 
 /// Fingerprint of what a key shows: image, text and font.
@@ -211,6 +233,7 @@ impl Studio {
                 devlog: VecDeque::new(),
                 devseq: 0,
                 dirty: BTreeSet::new(),
+                alt: BTreeSet::new(),
             }),
             dev: RwLock::new(None),
             png_cache: Mutex::new(HashMap::new()),
@@ -335,6 +358,7 @@ impl Studio {
             let page_ok = s.cfg["pages"].get(&s.page).is_some_and(|pg| pg["profile"] == s.profile.as_str());
             if !page_ok {
                 s.page = pages_of(&s.cfg, &s.profile).first().cloned().unwrap_or_default();
+                s.stack.clear();
             }
             (rev, gone, brightness)
         };
@@ -352,6 +376,10 @@ impl Studio {
 
     pub fn emit(&self, kind: &str, kw: Value) {
         let mut s = self.st.lock();
+        if kind == "face" {
+            // can come every second: only the last one counts, it must not push the others out
+            s.events.retain(|e| e["kind"] != "face");
+        }
         s.seq += 1;
         let mut e = json!({"seq": s.seq, "t": now(), "kind": kind});
         if let (Some(e), Some(kw)) = (e.as_object_mut(), kw.as_object()) {
@@ -486,6 +514,10 @@ impl Studio {
                     (seconds || new_data || minute).then(|| k.clone())
                 })
                 .collect();
+            if new_data {
+                // the editor's preview (perhaps of another page) runs on its own clock, it needs to hear of new data
+                self.emit("face", json!({}));
+            }
             if !due.is_empty() && self.dev().is_some() {
                 self.st.lock().dirty.extend(due);
                 self.flush_dirty();
@@ -494,8 +526,9 @@ impl Studio {
     }
 
     /// The own display of this action on `key`, as of now. A display that is missing, has the wrong size
-    /// or can not be drawn falls back to the built-in clock (and is logged once, not every second).
-    fn face_png(&self, a: &Value, seconds: bool, key: (u8, u8)) -> Option<Vec<u8>> {
+    /// or can not be drawn falls back to the built-in clock (and is logged once, not every second). `alt`: its
+    /// second view, if it has one.
+    fn face_png(&self, a: &Value, seconds: bool, key: (u8, u8), alt: bool) -> Option<Vec<u8>> {
         static BAD: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
         let en = i18n::get() == i18n::Lang::En;
         let now = chrono::Local::now();
@@ -518,7 +551,8 @@ impl Studio {
             for (k, v) in settings {
                 data.insert(format!("setting.{k}"), v);
             }
-            let (svg, dir) = (face.map(|f| f.svg.as_str()), face.map(|f| f.dir.as_path()));
+            let svg = face.map(|f| f.alt.as_deref().filter(|_| alt).unwrap_or(&f.svg));
+            let dir = face.map(|f| f.dir.as_path());
             crate::clock::png(size, svg, dir, &now, seconds, en, &data)
         };
         face.map_err(anyhow::Error::msg)
@@ -619,31 +653,64 @@ impl Studio {
         self.faces.export(id, a["settings"].as_object().unwrap_or(&empty))
     }
 
+    /// Does the display on this key show its second view?
+    fn alt_on(&self, page: Option<&str>, key: &str) -> bool {
+        let s = self.st.lock();
+        let page = page.unwrap_or(&s.page).to_string();
+        s.alt.contains(&(page, key.to_string()))
+    }
+
+    /// A press on a key of the current page: switch its display to the other view, if it has two.
+    fn toggle_alt(&self, key: &str, a: &Value) {
+        if !self.face_of(a).is_ok_and(|(f, _)| f.alt.is_some()) {
+            return;
+        }
+        {
+            let mut s = self.st.lock();
+            let k = (s.page.clone(), key.to_string());
+            if !s.alt.remove(&k) {
+                s.alt.insert(k);
+            }
+            s.dirty.insert(key.to_string());
+        }
+        self.emit("face", json!({}));
+        self.flush_dirty();
+    }
+
     /// The own display of a page's key (editor preview).
     pub fn face_key_png(&self, page_id: &str, key: &str) -> Option<Vec<u8>> {
         let ck = parse_kname(key)?;
         let keys = self.page_keys(Some(page_id));
         let a = &keys.get(key)?["action"];
-        self.face_png(a, face_action(a, ck)?, ck)
+        self.face_png(a, face_action(a, ck)?, ck, self.alt_on(Some(page_id), key))
     }
 
     fn stats_loop(self: Arc<Self>) {
+        use crate::sensors;
         let mut cpu = win::CpuMeter::new();
+        let mut gpu = sensors::GpuMeter::default();
         cpu.sample();
         loop {
             std::thread::sleep(Duration::from_secs(1));
             let c = cpu.sample();
-            if let Some(d) = self.dev() {
-                let m = win::memory_load();
+            let m = win::memory_load();
+            let dev = self.dev();
+            // the GPU counters cost more than the others: only while something shows them
+            let g = if dev.as_ref().is_some_and(|d| d.small().mode == SMALL_STATS) || sensors::wanted() {
+                let want = self.cfg_get(|c| c["gpu"].clone());
+                gpu.sample(want.as_str().unwrap_or(""))
+            } else {
+                gpu.stop();
+                None
+            };
+            if let Some(d) = dev {
                 d.update_small(|s| {
-                    if let Some(c) = c {
-                        s.cpu = c;
-                    }
-                    if let Some(m) = m {
-                        s.mem = m;
-                    }
+                    s.cpu = c.unwrap_or(s.cpu);
+                    s.mem = m.unwrap_or(s.mem);
+                    s.gpu = g.as_ref().map_or(s.gpu, |g| g.0);
                 });
             }
+            sensors::publish(sensors::Load { cpu: c, ram: m, gpu: g });
         }
     }
 
@@ -697,7 +764,7 @@ impl Studio {
             (png, text) = self.plugin_visual(k, &a, png, text);
         }
         if let Some(seconds) = face_action(&a, (c, r)) {
-            png = self.face_png(&a, seconds, (c, r));
+            png = self.face_png(&a, seconds, (c, r), self.alt_on(None, &kname(c, r)));
         }
         KeyView { png, text, font: k.get("font").and_then(Value::as_object).cloned() }
     }
@@ -895,6 +962,8 @@ impl Studio {
     }
 
     // ---------- navigation ----------
+    /// `folder`: the page is opened from the current one, "back" returns there. Any other jump (the app, a profile
+    /// change) has no way back of its own; `back` then looks up who opens the folder.
     pub fn goto(&self, profile: Option<&str>, page: Option<&str>, folder: bool) {
         let (pr, pg) = {
             let mut s = self.st.lock();
@@ -913,6 +982,8 @@ impl Studio {
                 if folder {
                     let cur = s.page.clone();
                     s.stack.push(cur);
+                } else if page != s.page {
+                    s.stack.clear();
                 }
                 s.page = page;
             }
@@ -929,7 +1000,12 @@ impl Studio {
             if pages.is_empty() {
                 return;
             }
-            let cur = s.stack.first().cloned().unwrap_or_else(|| s.page.clone());
+            let mut cur = s.stack.first().cloned().unwrap_or_else(|| s.page.clone());
+            // in a folder without a way back: count from the page it belongs to (folders can open each other)
+            for _ in 0..16 {
+                let Some(p) = parent_page(&s.cfg, &s.profile, &cur) else { break };
+                cur = p;
+            }
             let i = pages.iter().position(|x| *x == cur).unwrap_or(0) as i64;
             s.stack.clear();
             pages[(i + d).rem_euclid(pages.len() as i64) as usize].clone()
@@ -937,11 +1013,24 @@ impl Studio {
         self.goto(None, Some(&nxt), false);
     }
 
+    /// Out of a folder: to the page it was opened from, or, when the app jumped into it, to the page it belongs to.
     pub fn back(&self) {
-        let prev = self.st.lock().stack.pop();
-        if let Some(prev) = prev {
-            self.goto(None, Some(&prev), false);
-        }
+        let (pr, pg) = {
+            let mut s = self.st.lock();
+            let mut prev = None;
+            while let Some(p) = s.stack.pop() {
+                // deleted meanwhile: one further up
+                if p != s.page && s.cfg["pages"].get(&p).is_some() {
+                    prev = Some(p);
+                    break;
+                }
+            }
+            let Some(prev) = prev.or_else(|| parent_page(&s.cfg, &s.profile, &s.page)) else { return };
+            s.page = prev;
+            (s.profile.clone(), s.page.clone())
+        };
+        self.emit("page", json!({"profile": pr, "page": pg}));
+        self.render();
     }
 
     // ---------- buttons ----------
@@ -972,7 +1061,13 @@ impl Studio {
             return;
         }
         let s = self.clone();
-        spawn("action", move || s.run_action(&a));
+        let key = key.to_string();
+        spawn("action", move || {
+            if parse_kname(&key).is_some_and(|ck| face_action(&a, ck).is_some()) {
+                s.toggle_alt(&key, &a);
+            }
+            s.run_action(&a)
+        });
     }
 
     pub fn run_action(self: &Arc<Self>, a: &Value) {
@@ -1415,6 +1510,59 @@ mod tests {
         assert_eq!(face_action(&face, SMALL_WINDOW), None);
         assert_eq!(face_action(&json!({"type": "smallwindow", "mode": 1}), SMALL_WINDOW), None);
         assert_eq!((face_size(SMALL_WINDOW), face_size((1, 1))), ("wide", "key"));
+    }
+
+    /// Pages a and b; a opens folder f, f opens folder g; nobody opens folder h.
+    #[test]
+    fn back_leaves_a_folder_however_it_was_entered() {
+        let dir = std::env::temp_dir().join(format!("deckd-back-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let st = Studio::new(Paths::resolve(Some(dir.clone()))).unwrap();
+        let open = |p: &str| json!({"action": {"type": "folder", "page": p}});
+        {
+            let mut s = st.st.lock();
+            s.cfg = json!({
+                "default_profile": "p",
+                "profiles": {"p": {"name": "P", "pages": ["a", "b"]}},
+                "pages": {
+                    "a": {"profile": "p", "keys": {"0_0": open("f")}},
+                    "b": {"profile": "p", "keys": {}},
+                    "f": {"profile": "p", "keys": {"0_0": open("g")}},
+                    "g": {"profile": "p", "keys": {"0_0": open("f")}},
+                    "h": {"profile": "p", "keys": {}}
+                }
+            });
+            (s.profile, s.page) = ("p".into(), "a".into());
+        }
+        let page = || st.st.lock().page.clone();
+        let back = || {
+            st.back();
+            page()
+        };
+        // on the deck: folder by folder and back the same way
+        st.goto(None, Some("f"), true);
+        st.goto(None, Some("g"), true);
+        assert_eq!((back(), back(), back()), ("f".into(), "a".into(), "a".into()));
+        // the app jumps into a folder: back leads to the page it belongs to
+        st.goto(Some("p"), Some("f"), false);
+        assert_eq!(back(), "a");
+        st.goto(Some("p"), Some("g"), false);
+        assert_eq!((back(), back()), ("f".into(), "a".into()));
+        st.goto(Some("p"), Some("h"), false);
+        assert_eq!(back(), "a", "a folder nobody opens: the first page");
+        // the way back of an earlier visit does not count after a jump
+        st.goto(None, Some("f"), true);
+        st.goto(Some("p"), Some("b"), false);
+        assert_eq!(back(), "b", "a normal page has nothing above it");
+        // opened from b, although it belongs to a; the same page again (a save in the app) changes nothing
+        st.goto(None, Some("f"), true);
+        st.goto(Some("p"), Some("f"), false);
+        assert_eq!(back(), "b");
+        // next page from inside a folder counts from the page it belongs to
+        st.goto(Some("p"), Some("g"), false);
+        st.step_page(1);
+        assert_eq!(page(), "b");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -3,20 +3,24 @@
 Deck Studio kann Tasten selbst zeichnen, die breite Taste (3_2, das „kleine Fenster“) ebenso wie normale Tasten:
 aus einem **SVG-Design** mit
 Platzhaltern, gefüllt mit der Uhrzeit, mit **Einstellungen** und mit Werten aus **Datenquellen** (JSON oder Text, aus
-dem Netz oder aus einer lokalen Datei). Design und Quellen stecken zusammen in einer **Anzeige-Datei** (`.deckface`),
+dem Netz oder aus einer lokalen Datei; dazu Auslastung, Medienwiedergabe und laufendes Spiel dieses PCs). Design und Quellen stecken zusammen in einer **Anzeige-Datei** (`.deckface`),
 die man importiert und weitergibt. Deck Studio liefert dafür nur das Framework, keine fertigen Anzeigen für bestimmte
 Dienste.
 
 Diese Datei beschreibt, was es gibt. Geplantes steht hier erst, wenn es gebaut ist.
 
+(English version: [WATCHFACES.en.md](WATCHFACES.en.md))
+
 - [Überblick](#überblick)
 - [Wo eine Anzeige konfiguriert wird](#wo-eine-anzeige-konfiguriert-wird)
 - [Anzeige-Datei (.deckface)](#anzeige-datei-deckface)
 - [Design (SVG)](#design-svg)
+- [Zweite Ansicht](#zweite-ansicht)
 - [Platzhalter](#platzhalter)
 - [Rechnen](#rechnen)
 - [Formatierung](#formatierung)
 - [Datenquellen](#datenquellen)
+- [Quellen für diesen PC](#quellen-für-diesen-pc)
 - [Feldpfade](#feldpfade)
 - [Abruf, Cache und Fehler](#abruf-cache-und-fehler)
 - [Wann neu gezeichnet wird](#wann-neu-gezeichnet-wird)
@@ -72,7 +76,8 @@ Eine normale Taste (196 × 196) mit der Aktion `face`:
 Die Werte gehören zur Taste, nicht zur Datei: Dieselbe Anzeige kann auf zwei Tasten verschiedene Werte zeigen. Wer
 eine andere Anzeige wählt, verwirft die Werte der bisherigen.
 
-Ein **Druck auf die Taste** holt die Daten ihrer Quellen sofort neu (wie „Jetzt abrufen“). Die Beschriftung einer
+Ein **Druck auf die Taste** wechselt zur [zweiten Ansicht](#zweite-ansicht), wenn die Anzeige eine hat, und holt die
+Daten ihrer Quellen sofort neu (wie „Jetzt abrufen“). Die Beschriftung einer
 normalen Taste zeichnet das Gerät über das Bild; für Anzeigen bleibt sie meist leer.
 
 **In der Oberfläche** (Aktion „Eigene Anzeige“, bei Taste 3_2 „Kleines Fenster“ → „Eigene Anzeige“):
@@ -83,10 +88,14 @@ normalen Taste zeichnet das Gerät über das Bild; für Anzeigen bleibt sie meis
 - **Einstellungen**: ein Feld je Eintrag in `settings`, beschriftet mit `label`. Ein leeres Feld bedeutet die Vorgabe
   (steht grau im Feld). Bei `file` öffnet der Ordner-Knopf den Dateidialog von Windows.
 - **Datenquellen**: je Quelle eine Zeile, z. B. „poe · poe.ninja … vor 3 min“ oder die Fehlermeldung, alle 5 Sekunden
-  aktualisiert. „Jetzt abrufen“ holt sofort neu, unabhängig von `every`.
-- **Links**: „Anzeige laden (.deckface, SVG) …“, „Als .deckface speichern“, „Ordner öffnen“ (der Ordner der Anzeige,
-  zum Bearbeiten), „Gerüst herunterladen“ (eine leere `.deckface` zum Anfangen), „Vorlage herunterladen“ (das SVG der
+  aktualisiert. Der Knopf mit dem Kreispfeil („Jetzt abrufen“) holt sofort neu, unabhängig von `every`. Quellen, die
+  diesen PC lesen, zeigen „live“ und brauchen ihn nicht.
+- **Anzeige laden**: die Kachel mit dem Plus in der Auswahl, für `.deckface` und SVG.
+- **Zweite Ansicht**: gibt der gewählten Anzeige eine [zweite Ansicht](#zweite-ansicht), ersetzt oder entfernt sie.
+- **Bearbeiten und weitergeben** (zugeklappt): „Als .deckface speichern“, „Ordner öffnen“ (der Ordner der Anzeige, zum
+  Bearbeiten), „Gerüst herunterladen“ (eine leere `.deckface` zum Anfangen), „Vorlage herunterladen“ (das SVG der
   eingebauten Uhr). Gerüst und Vorlage haben die Größe der gewählten Taste.
+- **Grafikkarte**: nur bei Anzeigen mit einer `system`-Quelle und nur, wenn der PC mehrere Grafikkarten hat.
 - **Drag & Drop**: Eine `.deckface` auf eine Taste ziehen installiert sie und zeigt sie dort an, wenn die Größe passt.
   Sonst ist sie nur installiert, und eine Meldung sagt, für welche Tasten sie gemacht ist.
 
@@ -100,6 +109,7 @@ Eine `.deckface` ist ein ZIP mit festen Namen:
 ```
 face.json      Beschreibung, Einstellungen, Datenquellen (Pflicht)
 face.svg       Design mit Platzhaltern (Pflicht, höchstens 256 KB)
+alt.svg        zweite Ansicht, ein Druck auf die Taste wechselt (optional, höchstens 256 KB)
 preview.png    Bild für die Auswahl (optional, sonst wird das Design gezeichnet)
 assets/…       Bilder, die face.svg mit relativem Pfad einbindet (optional)
 ```
@@ -150,7 +160,7 @@ wählt.
 
 ### Import und Export
 
-- **Import**: „Anzeige laden (.deckface, SVG) …“ bei einer Taste mit eigener Anzeige oder die Datei auf die Taste
+- **Import**: „Anzeige laden“ bei einer Taste mit eigener Anzeige oder die Datei auf die Taste
   ziehen. Deck Studio prüft die Datei, entpackt sie
   nach `faces\<id>\` im Datenordner und zeichnet das Design einmal zur Probe. Was dabei scheitert, wird nicht
   installiert, eine vorhandene Anzeige bleibt dann unverändert.
@@ -161,7 +171,7 @@ wählt.
   das auf eine normale Taste gezogen wird, wird deren Bild, keine Anzeige.)
 - **Export**: „Als .deckface speichern“ packt die Anzeige der Taste. Die Werte der Taste werden darin zu den neuen
   `default`-Werten, außer bei `file`- und `secret`-Einstellungen (Pfade auf diesem Rechner, Tokens).
-- **Entwerfen**: „Gerüst herunterladen“, importieren, „Ordner öffnen“. Ändert sich `face.svg` oder `face.json` in
+- **Entwerfen**: „Gerüst herunterladen“, importieren, „Ordner öffnen“. Ändert sich `face.svg`, `alt.svg` oder `face.json` in
   `faces\<id>\`, zeichnet Deck Studio die Taste beim nächsten Takt mit der neuen Fassung, ohne erneuten Import.
 
 Grenzen beim Import: höchstens 500 Dateien und 5 MB entpackt, `face.svg` höchstens 256 KB, keine Pfade mit `..`
@@ -183,6 +193,18 @@ oder Laufwerksbuchstaben.
 - Ist das SVG nicht lesbar oder die Anzeige nicht installiert, erscheint die eingebaute Uhr und das Protokoll meldet
   einmal „Eigene Anzeige nicht darstellbar, zeige Standard-Uhr: …“.
 - Die eingebaute Vorlage gibt es unter „Vorlage herunterladen“ als Ausgangspunkt.
+
+## Zweite Ansicht
+
+Liegt neben `face.svg` eine `alt.svg`, hat die Anzeige zwei Ansichten: Jeder Druck auf die Taste wechselt zur anderen,
+wie beim eingebauten kleinen Fenster zwischen Uhr und Statistik.
+
+- Für `alt.svg` gilt alles, was für `face.svg` gilt: Größe, Platzhalter, Einstellungen, Bilder aus `assets/`. Quellen
+  und Einstellungen aus `face.json` gelten für beide Ansichten.
+- In der Oberfläche geht es ohne ZIP: Anzeige (oder ein einzelnes SVG) laden, dann bei „Zweite Ansicht“ das SVG wählen.
+- Welche Ansicht zu sehen ist, merkt sich Deck Studio je Taste, bis es beendet wird. Danach beginnt jede Taste wieder
+  mit `face.svg`.
+- In einer Mehrfach-Aktion wechselt die Ansicht nicht.
 
 ## Platzhalter
 
@@ -259,7 +281,7 @@ Hinter dem Namen, durch `|` getrennt. Teile lassen sich kombinieren: `{x|k|1|n/a
 | `.` | Dezimalpunkt auch mit deutscher Oberfläche (für Attribute) | `\|1\|.` → `172.5` |
 | `sign:A,B,C` | statt der Zahl: `A` wenn positiv, `B` wenn negativ, `C` bei 0 (ohne `C`: `A`) | `{poe.change\|sign:#4c4,#c44}` |
 | `gt:N:A,B` | `A` wenn der Wert größer als `N` ist, sonst `B` | `\|gt:200:#4c4,#888` → `#888` |
-| `lt:N:A,B` | `A` wenn der Wert kleiner als `N` ist, sonst `B` | `\|lt:200:tief,hoch` → `hoch` |
+| `lt:N:A,B` | `A` wenn der Wert kleiner als `N` ist, sonst `B` | `\|lt:200:tief,hoch` → `tief` |
 | `path:BxH` | eine Liste von Zahlen als SVG-Pfad in einem Feld B × H (für `d`) | `[1,3,2]` → `M0,40 L100,0 L200,20` |
 | anderer Text | Ersatztext, solange kein Wert da ist | `\|n/a` → `n/a` |
 | *(leer)* | nichts zeigen, solange kein Wert da ist | `{x\|}` |
@@ -297,12 +319,13 @@ Jede Quelle ist ein Objekt in `sources` von `face.json`:
 | Feld | Pflicht | Bedeutung |
 |---|---|---|
 | `id` | ja | Name im Platzhalter (`{wetter.temp}`). Buchstaben, Ziffern, `_`, `-`, höchstens 40 Zeichen, nicht `setting`, eindeutig. |
-| `type` | nein | `http-json` (Vorgabe), `http-text`, `file-json`, `file-text` |
+| `type` | nein | `http-json` (Vorgabe), `http-text`, `file-json`, `file-text`, [`system`, `media`, `game`](#quellen-für-diesen-pc) |
 | `url` | bei `http-*` | http- oder https-Adresse. Darf nur `{setting.…}`-Platzhalter enthalten. |
 | `path` | bei `file-*` | muss genau ein Platzhalter `{setting.name}` sein; die Einstellung hat den Typ `file` und enthält einen absoluten Pfad |
+| `exe` | nein | nur `game`: Name des Programms, das als Spiel zählt, z. B. `"{setting.spiel}"`. Leer: Deck Studio findet das Spiel selbst. |
 | `headers` | nein | nur `http-*`: Objekt `Name → Wert`, z. B. `{ "Authorization": "Bearer {setting.token}" }`. Werte dürfen nur `{setting.…}`-Platzhalter enthalten. Nicht erlaubt: `Host`, `Cookie`, `Content-Length`, `Connection`, `Transfer-Encoding`, `User-Agent`, `Proxy-Authorization`. |
-| `every` | nein | Abstand der Abrufe in Sekunden. `http-*`: mindestens 60, Vorgabe 300. `file-*`: mindestens 1, Vorgabe 2. |
-| `fields` | nein | `Name → Feldpfad`. Namen: Buchstaben, Ziffern, `_`, `-`; nicht mit `@` beginnend. |
+| `every` | nein | Abstand der Abrufe in Sekunden. `http-*`: mindestens 60, Vorgabe 300. `file-*`: mindestens 1, Vorgabe 2. `system`, `media`, `game`: mindestens 1, Vorgabe 1. |
+| `fields` | nein | `Name → Feldpfad`. Namen: Buchstaben, Ziffern, `_`, `-`; nicht mit `@` beginnend. Bei `system`, `media` und `game` nicht nötig: ohne `fields` heißen die Werte wie in den Tabellen unten. |
 
 ### Typen
 
@@ -318,6 +341,121 @@ laufen (Aufgabenplanung, Autostart) und eine Datei schreiben, die eine `file-jso
 Datei neu, sobald sich ihr Änderungsdatum ändert.
 
 In URLs werden Einstellungen URL-kodiert eingesetzt (`Settlers of Kalguur` → `Settlers%20of%20Kalguur`).
+
+## Quellen für diesen PC
+
+Drei Typen lesen diesen PC statt eines Dokuments. Sie brauchen weder Adresse noch Skript, `{ "id": "musik", "type":
+"media" }` genügt. Ihre Werte ändern sich jede Sekunde, die Taste wird dann auch ohne „Sekunden anzeigen“ neu gezeichnet.
+
+### `system`: Auslastung
+
+| Feld | Inhalt |
+|---|---|
+| `cpu`, `ram`, `gpu` | Auslastung in Prozent, 0–100 |
+| `gpu_name` | Name der gemessenen Grafikkarte |
+
+`gpu` ist wie im Task-Manager die am stärksten ausgelastete Einheit der Karte (3D, Video …). Hat der PC mehrere
+Grafikkarten, z. B. eine integrierte und eine eigene, misst Deck Studio die eigene; unter „Grafikkarte“ lässt sich eine
+andere wählen. Die Wahl gilt für alle Anzeigen und für die Statistik des kleinen Fensters. Nach dem Öffnen der Seite
+dauert es zwei Sekunden bis zum ersten GPU-Wert.
+
+### `media`: Medienwiedergabe
+
+Was gerade läuft, aus der Mediensteuerung von Windows (dieselbe wie über dem Lautstärkeregler). Spotify, YouTube und
+andere Seiten im Browser, VLC und die meisten Player melden sich dort von selbst. Laufen mehrere, zählt der, der gerade
+spielt.
+
+| Feld | Inhalt |
+|---|---|
+| `title`, `artist`, `album` | Titel, Künstler (bei YouTube der Kanal), Album |
+| `app` | Programm, z. B. `Spotify`, `Chrome`, `Firefox`. Welche Seite im Browser läuft, meldet Windows nicht. |
+| `playing` | `1`, wenn gerade etwas spielt, sonst `0` |
+| `status` | `playing`, `paused`, `stopped`, `none` (kein Player) |
+| `position`, `length` | Sekunden; `position_text`, `length_text` dasselbe als `1:27` |
+| `progress` | `0`–`1`, z. B. für `scale()` |
+| `cover` | Bild als `data:`-URI: `<image href="{musik.cover\|}" width="150" height="150"/>` |
+
+Was der Player nicht meldet, fehlt (bei Livestreams z. B. Position und Länge): Ersatztext angeben, etwa
+`{musik.title|Nichts läuft}`.
+
+### `game`: laufendes Spiel
+
+| Feld | Inhalt |
+|---|---|
+| `running` | `1`, solange das Spiel läuft, sonst `0` |
+| `name`, `exe` | Name des Spiels (Ordner im Store, sonst der Programmname) und seiner Programmdatei |
+| `time`, `hhmm` | Dauer der Sitzung als `1:02:05` und `1:02` |
+| `seconds`, `minutes` | dieselbe Dauer als Zahl |
+| `since` | Startzeit, `20:15` |
+
+Als Spiel gilt ein Programm mit sichtbarem Fenster, das Windows als Spiel kennt (Game Bar) oder das im Ordner von
+Steam, Epic, Riot, Xbox, GOG, Ubisoft oder EA liegt. Sind es mehrere, zählt das im Vordergrund. Wird ein Spiel nicht
+erkannt, hilft `exe` mit einer Einstellung, in die man den Programmnamen einträgt (`Minecraft.exe`, auch ohne `.exe`):
+
+```json
+{
+  "settings": [{ "id": "spiel", "label": "Spiel (.exe)", "type": "text" }],
+  "sources": [{ "id": "spiel", "type": "game", "exe": "{setting.spiel}" }]
+}
+```
+
+Die Zeit zählt ab dem Start des Programms, stimmt also auch, wenn die Anzeige erst später zu sehen ist. Nach dem Ende
+bleibt die letzte Sitzung stehen (`running` ist dann `0`), sofern die Anzeige sie gesehen hat.
+
+### Beispiel: Musik und Spielzeit
+
+Eine Anzeige für die breite Taste mit zwei Ansichten: vorn die Musik, nach einem Druck das laufende Spiel. Jeder darf
+sie als Ausgangspunkt nehmen, umbauen und weitergeben (eigene `id` vergeben).
+
+`face.json`:
+
+```json
+{
+  "format": 1,
+  "id": "musik-und-spiel",
+  "name": "Musik und Spiel",
+  "version": "1.0.0",
+  "size": "wide",
+  "settings": [{ "id": "farbe", "label": "Akzentfarbe", "type": "color", "default": "#8ab4ff" }],
+  "sources": [
+    { "id": "musik", "type": "media" },
+    { "id": "spiel", "type": "game" }
+  ]
+}
+```
+
+`face.svg`:
+
+```svg
+<svg xmlns="http://www.w3.org/2000/svg" width="432" height="196" viewBox="0 0 432 196">
+  <rect width="432" height="196" fill="#0b0d12"/>
+  <image href="{musik.cover|}" x="20" y="24" width="148" height="148" preserveAspectRatio="xMidYMid slice"/>
+  <g font-family="Segoe UI">
+    <text x="186" y="84" font-size="27" font-weight="700" fill="#fff">{musik.title|Nichts läuft}</text>
+    <text x="186" y="112" font-size="19" fill="#c3c9d6">{musik.artist|}</text>
+    <text x="186" y="166" font-size="15" fill="#c3c9d6">{musik.position_text|}</text>
+  </g>
+  <g transform="translate(186 138) scale({musik.progress|.|0.0} 1)">
+    <rect width="226" height="5" fill="{setting.farbe}"/>
+  </g>
+</svg>
+```
+
+`alt.svg`:
+
+```svg
+<svg xmlns="http://www.w3.org/2000/svg" width="432" height="196" viewBox="0 0 432 196">
+  <rect width="432" height="196" fill="#0b0d12"/>
+  <g font-family="Segoe UI">
+    <text x="24" y="42" font-size="20" fill="{setting.farbe}">{spiel.name|Kein Spiel}</text>
+    <text x="216" y="122" font-size="70" font-weight="700" text-anchor="middle" fill="#fff">{spiel.time|0:00}</text>
+    <text x="24" y="176" font-size="15" fill="#c3c9d6">seit {spiel.since|–}</text>
+  </g>
+</svg>
+```
+
+Die drei Dateien in ein ZIP packen, die Endung in `.deckface` ändern und über „Anzeige laden“ installieren. Wer so eine
+Anzeige weitergibt: Die drei Quellentypen und die zweite Ansicht brauchen mindestens Deck Studio 2.6.0.
 
 ## Feldpfade
 
@@ -382,6 +520,8 @@ Designs und Quellenbeschreibungen können von anderen stammen. Deshalb gilt:
 - **Keine Bilder von außen:** `<image>` lädt nur eingebettete `data:`-URIs und Dateien aus dem Ordner der Anzeige.
 - **Import geprüft:** keine Pfade außerhalb des Ordners, Größengrenzen, Design zur Probe gezeichnet, bevor etwas
   installiert wird.
+- **Dieser PC:** `system`, `media` und `game` lesen nur die Werte aus den Tabellen oben. Wie alle Daten kommen sie ins
+  Bild, aber nie in eine URL oder einen Header.
 - **Kein Code:** keine Programme, kein JavaScript im SVG.
 
 ## Fehlersuche
@@ -465,9 +605,10 @@ Ergebnis: „Covens · 21:43“, darunter groß `208` (Chaos je Divine) und `1.1
 | Datei | Inhalt |
 |---|---|
 | `crates/deckd/src/datasrc.rs` | Quellen, Feldpfade, Formatierung, Maskierung, Abruf und Cache (`Hub`), Tests |
+| `crates/deckd/src/sensors.rs`, `media.rs`, `game.rs` | Quellen `system`, `media`, `game` |
 | `crates/deckd/src/faces.rs` | `.deckface`: `face.json` prüfen, laden (mit Neuladen bei Änderung), Import, Export, Tests |
 | `crates/deckd/src/clock.rs` | Platzhalter einsetzen, eingebautes Design, Rendern |
 | `crates/deckd/src/images.rs` | `render_svg_sandboxed`: resvg, Bilder nur aus dem Ordner der Anzeige |
 | `crates/deckd/src/studio.rs` | `face_action` (welche Aktion eine Anzeige zeigt), `clock_loop` (wann gezeichnet wird), `face_png` (Anzeige, Quellen und Einstellungen zusammenführen), `migrate_inline_designs` |
-| `crates/deckd/src/http.rs` | `GET /api/clock.png?page=&key=` (Vorschau), `/api/clock-template.svg?size=`, `/api/datasources`, `GET /api/faces`, `/api/faces/preview.png?id=&size=`, `/api/faces/status?page=&key=`, `/api/faces/export?page=&key=`, `/api/faces/skeleton.deckface?size=`; `POST /api/faces/import?name=&replace=1`, `/api/faces/delete`, `/api/faces/refresh`, `/api/faces/open`, `/api/pick-file` |
+| `crates/deckd/src/http.rs` | `GET /api/clock.png?page=&key=` (Vorschau), `/api/clock-template.svg?size=`, `/api/datasources`, `GET /api/faces`, `/api/faces/preview.png?id=&size=`, `/api/faces/status?page=&key=`, `/api/faces/export?page=&key=`, `/api/faces/skeleton.deckface?size=`; `POST /api/faces/import?name=&replace=1`, `/api/faces/delete`, `/api/faces/refresh`, `/api/faces/open`, `/api/faces/alt?id=` (zweite Ansicht), `/api/pick-file` |
 | `crates/studio-ui/src/faces.rs` | Oberfläche: Auswahl, Einstellungsformular, Quellenstatus, Import mit Rückfrage, Drag & Drop (`deck.rs`) |

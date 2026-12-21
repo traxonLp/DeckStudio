@@ -64,6 +64,59 @@ pub fn import(st: Store, f: web_sys::File, replace: bool) {
     });
 }
 
+/// First click: arm `key` for 3 seconds (false). Second click within that time: true.
+fn confirmed(armed: RwSignal<Option<String>>, key: &str) -> bool {
+    if armed.get_untracked().as_deref() == Some(key) {
+        armed.set(None);
+        return true;
+    }
+    armed.set(Some(key.to_string()));
+    let key = key.to_string();
+    set_timeout(
+        move || {
+            let _ = armed.try_update(|a| {
+                if a.as_deref() == Some(&key) {
+                    *a = None
+                }
+            });
+        },
+        Duration::from_secs(3),
+    );
+    false
+}
+
+/// Icon, title and one line of explanation of an entry under "Bearbeiten und weitergeben".
+fn tool(icon: &str, title: &'static str, text: &'static str) -> impl IntoView + use<> {
+    view! {
+        <i class=format!("fa-solid {icon}")></i>
+        <span><b>{title}</b><small>{text}</small></span>
+    }
+}
+
+/// Does a JSON list contain this text?
+fn has(list: &Value, x: &str) -> bool {
+    list.as_array().is_some_and(|l| l.iter().any(|v| v == x))
+}
+
+/// Give a display its second view (a press on the key switches), or take it away (None).
+fn set_alt(st: Store, id: String, svg: Option<web_sys::File>) {
+    spawn_local(async move {
+        let q = format!("/api/faces/alt?id={}", api::enc(&id));
+        let r = match svg {
+            Some(f) => api::post_raw(&q, f).await,
+            None => api::post_raw(&q, "").await,
+        };
+        match r {
+            Ok(r) if r["error"].is_null() => {
+                st.load_faces().await;
+                st.face_tick.update(|n| *n = n.wrapping_add(1));
+            }
+            Ok(r) => st.toast(&trf!("Anzeige: {}", s(&r, "error")), true, None),
+            Err(e) => st.toast(&trf!("Anzeige: {}", e), true, None),
+        }
+    });
+}
+
 /// The key's action becomes "own display" (on the wide key: its small window), keeping it if it is one
 /// already.
 fn own_display(k: &mut Value, wide: bool) {
@@ -116,11 +169,17 @@ pub fn fields(st: Store, v: Memo<Value>) -> impl IntoView {
         cur.with(|f| {
             f.as_ref()
                 .filter(|f| f["sources"].as_array().is_some_and(|a| !a.is_empty()))
-                .map(|f| s(f, "id").to_string())
+                .map(|f| (s(f, "id").to_string(), f["hosts"].as_array().is_some_and(|h| !h.is_empty())))
         })
     });
     let file_input: NodeRef<leptos::html::Input> = NodeRef::new();
+    let alt_input: NodeRef<leptos::html::Input> = NodeRef::new();
+    let shows_load = Memo::new(move |_| cur.with(|f| f.as_ref().is_some_and(|f| has(&f["sensors"], "system"))));
+    let has_alt = Memo::new(move |_| cur.with(|f| f.as_ref().is_some_and(|f| f["alt"] == true)));
     let del_armed = RwSignal::new(None::<String>);
+    // no display has this id (ids have no spaces)
+    const ALT: &str = "second view";
+    let alt_armed = move || del_armed.get().as_deref() == Some(ALT);
 
     let tile = move |f: Value| {
         let id = s(&f, "id").to_string();
@@ -149,22 +208,9 @@ pub fn fields(st: Store, v: Memo<Value>) -> impl IntoView {
         let (id_cur, id_pick, id_arm, id_del, id_lbl) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
         let del = move |e: leptos::ev::MouseEvent| {
             e.stop_propagation();
-            if del_armed.get_untracked().as_deref() != Some(&id_del) {
-                del_armed.set(Some(id_del.clone()));
-                let id = id_del.clone();
-                set_timeout(
-                    move || {
-                        del_armed.update(|a| {
-                            if a.as_deref() == Some(&id) {
-                                *a = None
-                            }
-                        })
-                    },
-                    Duration::from_secs(3),
-                );
+            if !confirmed(del_armed, &id_del) {
                 return;
             }
-            del_armed.set(None);
             let id = id_del.clone();
             spawn_local(async move {
                 match api::post("/api/faces/delete", &json!({"id": id})).await {
@@ -220,6 +266,18 @@ pub fn fields(st: Store, v: Memo<Value>) -> impl IntoView {
             </div>
             // only displays of the key's size (and broken ones, so they can be deleted)
             {move || st.faces.get().into_iter().filter(fits).map(tile).collect_view()}
+            <div
+                class="wp add"
+                title=move || if size.get() == "key" {
+                    tr(".deckface oder SVG (196 × 196), auch per Drag & Drop auf die Taste")
+                } else {
+                    tr(".deckface oder SVG, auch per Drag & Drop auf die breite Taste")
+                }
+                on:click=move |_| { if let Some(i) = file_input.get() { i.click(); } }
+            >
+                <div class="plus"><i class="fa-solid fa-plus"></i></div>
+                <span>{tr("Anzeige laden")}</span>
+            </div>
             {move || {
                 // read the list first: that is what makes this follow it
                 let none = !st.faces.with(|l| l.iter().any(fits)) && st.faces_loaded.get_value();
@@ -258,37 +316,73 @@ pub fn fields(st: Store, v: Memo<Value>) -> impl IntoView {
                 }
             />
         </label>
+        {move || cur.with(Option::is_some).then(|| view! {
+            <label>
+                <span>{tr("Zweite Ansicht")}</span>
+                <button
+                    title=tr("SVG wählen. Ein Druck auf die Taste wechselt dann zwischen den beiden Ansichten.")
+                    on:click=move |_| { if let Some(i) = alt_input.get() { i.click(); } }
+                >
+                    {move || if has_alt.get() { tr("Ersetzen …") } else { tr("SVG laden …") }}
+                </button>
+                {move || has_alt.get().then(|| view! {
+                    <button
+                        class="icon"
+                        class:arm=alt_armed
+                        title=tr("Zweite Ansicht entfernen")
+                        on:click=move |_| {
+                            if confirmed(del_armed, ALT) {
+                                set_alt(st, face.get_untracked(), None);
+                            }
+                        }
+                    >
+                        {move || if alt_armed() {
+                            tr("Entfernen?").into_any()
+                        } else {
+                            view! { <i class="fa-solid fa-xmark"></i> }.into_any()
+                        }}
+                    </button>
+                })}
+            </label>
+        })}
+        {move || has_alt.get().then(|| view! {
+            <p class="hint" style="margin:0">{tr("Ein Druck auf die Taste wechselt zwischen den beiden Ansichten.")}</p>
+        })}
         {move || cur.get().map(|f| settings_form(st, v, &f))}
-        {move || with_sources.get().map(|id| sources(st, id))}
-        <div class="links" style="display:flex;gap:12px;flex-wrap:wrap">
-            <a class="lnk" on:click=move |_| { if let Some(i) = file_input.get() { i.click(); } }>
-                {tr("Anzeige laden (.deckface, SVG) …")}
-            </a>
+        {move || shows_load.get().then(|| crate::gpu::select(st))}
+        {move || with_sources.get().map(|(id, net)| sources(st, id, net))}
+        // everything for making and passing on displays; rarely needed, so folded away
+        <details class="tools">
+            <summary class="grp">
+                <i class="fa-solid fa-chevron-right"></i>
+                {tr("Bearbeiten und weitergeben")}
+            </summary>
             {move || {
                 let id = face.get();
                 (!id.is_empty()).then(|| {
                     let open = id.clone();
                     view! {
                         <a
-                            class="lnk"
+                            class="mi"
                             href=move || format!("/api/faces/export?page={}&key={}", api::enc(&st.page.get()), st.key.get())
                             download=format!("{id}.deckface")
                         >
-                            {tr("Als .deckface speichern")}
+                            {tool("fa-download", tr("Als .deckface speichern"), tr("Zum Weitergeben, mit den Einstellungen dieser Taste"))}
                         </a>
-                        <a class="lnk" on:click=move |_| api::post_bg("/api/faces/open", json!({"id": open.clone()}))>
-                            {tr("Ordner öffnen")}
+                        <a class="mi" on:click=move |_| api::post_bg("/api/faces/open", json!({"id": open.clone()}))>
+                            {tool("fa-folder-open", tr("Ordner öffnen"), tr("Dateien dieser Anzeige bearbeiten"))}
                         </a>
                     }
                 })
             }}
-            <a class="lnk" href=move || format!("/api/faces/skeleton.deckface?size={}", size.get()) download="meine-anzeige.deckface">
-                {tr("Gerüst herunterladen")}
+            <a class="mi" href=move || format!("/api/faces/skeleton.deckface?size={}", size.get()) download="meine-anzeige.deckface">
+                {tool("fa-file-circle-plus", tr("Gerüst herunterladen"), tr("Leere .deckface für eine eigene Anzeige"))}
             </a>
-            <a class="lnk" href=move || format!("/api/clock-template.svg?size={}", size.get()) download="uhr-vorlage.svg">
-                {tr("Vorlage herunterladen")}
+            <a class="mi" href=move || format!("/api/clock-template.svg?size={}", size.get()) download="uhr-vorlage.svg">
+                {tool("fa-file-code", tr("Vorlage herunterladen"), tr("Die Standard-Uhr als SVG"))}
             </a>
-        </div>
+            <p class="hint">{tr("Aufbau und Platzhalter stehen in WATCHFACES.md.")}</p>
+        </details>
         <input
             type="file"
             accept=".deckface,.svg,image/svg+xml"
@@ -302,13 +396,19 @@ pub fn fields(st: Store, v: Memo<Value>) -> impl IntoView {
                 inp.set_value("");
             }
         />
-        <p class="hint" style="margin:0">
-            {move || if size.get() == "key" {
-                tr("Eine .deckface bringt Design und Datenquellen mit, auch per Drag & Drop auf die Taste. Für normale Tasten passen Anzeigen mit 196 × 196. Eigene Anzeigen bauen: „Gerüst herunterladen“, Aufbau und Platzhalter in WATCHFACES.md.")
-            } else {
-                tr("Eine .deckface bringt Design und Datenquellen mit, auch per Drag & Drop auf die breite Taste. Eigene Anzeigen bauen: „Gerüst herunterladen“, Aufbau und Platzhalter in WATCHFACES.md.")
-            }}
-        </p>
+        <input
+            type="file"
+            accept=".svg,image/svg+xml"
+            class="hidden"
+            node_ref=alt_input
+            on:change=move |e| {
+                let inp: web_sys::HtmlInputElement = event_target(&e);
+                if let Some(f) = inp.files().and_then(|f| f.get(0)) {
+                    set_alt(st, face.get_untracked(), Some(f));
+                }
+                inp.set_value("");
+            }
+        />
     }
 }
 
@@ -522,7 +622,8 @@ fn local_switch(st: Store, id: String, reload: impl Fn() + Copy + Send + Sync + 
     }
 }
 
-fn sources(st: Store, id: String) -> impl IntoView {
+/// `net`: the display fetches something (else there is no network to allow).
+fn sources(st: Store, id: String, net: bool) -> impl IntoView {
     let status = RwSignal::new(Value::Null);
     let load = move || {
         spawn_local(async move {
@@ -546,17 +647,26 @@ fn sources(st: Store, id: String) -> impl IntoView {
             load();
         })
     };
+    // sources that read this computer are always fresh, only the others can be fetched on request
+    let fetches = Memo::new(move |_| {
+        status.with(|v| v["sources"].as_array().is_some_and(|l| l.iter().any(|x| x["sensor"].is_null())))
+    });
     let row = |src: &Value| {
-        let what = match src["host"].as_str() {
-            Some(h) => h.to_string(),
-            None if src["file"] == true => tr("lokale Datei").to_string(),
-            None => String::new(),
+        let what = match (src["host"].as_str(), src["sensor"].as_str()) {
+            (Some(h), _) => h.to_string(),
+            (_, Some("system")) => tr("Auslastung dieses PCs").to_string(),
+            (_, Some("media")) => tr("Medienwiedergabe").to_string(),
+            (_, Some("game")) => tr("laufendes Spiel").to_string(),
+            _ if src["file"] == true => tr("lokale Datei").to_string(),
+            _ => String::new(),
         };
         let name = if what.is_empty() { s(src, "id").to_string() } else { format!("{} · {what}", s(src, "id")) };
         let (state, bad) = if let Some(e) = src["error"].as_str() {
             (e.to_string(), true)
         } else if src["busy"] == true {
             (tr("lädt …").to_string(), false)
+        } else if src["sensor"].is_string() {
+            ("live".to_string(), false)
         } else {
             match src["age"].as_u64() {
                 Some(0) | None => (tr("gerade eben").to_string(), false),
@@ -571,17 +681,18 @@ fn sources(st: Store, id: String) -> impl IntoView {
         }
     };
     view! {
-        <div class="grp">{tr("Datenquellen")}</div>
+        <div class="grp">
+            {tr("Datenquellen")}
+            {move || fetches.get().then(|| view! {
+                <button class="icon" title=tr("Jetzt abrufen") on:click=refresh>
+                    <i class="fa-solid fa-rotate"></i>
+                </button>
+            })}
+        </div>
         // above the status lines: those change height while loading, the switch must not move under the pointer
-        {local_switch(st, id, load)}
+        {net.then(|| local_switch(st, id, load))}
         <div class="srcs">
             {move || status.with(|v| v["sources"].as_array().into_iter().flatten().map(row).collect_view())}
-        </div>
-        <div class="row">
-            <button on:click=refresh>
-                <i class="fa-solid fa-rotate"></i>
-                {tr(" Jetzt abrufen")}
-            </button>
         </div>
     }
 }

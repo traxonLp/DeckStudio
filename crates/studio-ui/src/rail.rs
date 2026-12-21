@@ -334,7 +334,7 @@ fn LogFly() -> impl IntoView {
     }
 }
 
-/// The D200's USB traffic (/api/devlog), live while shown.
+/// The D200's USB traffic (/api/devlog), live while shown. Newest first, like the messages.
 #[component]
 fn DevLog() -> impl IntoView {
     let rows: RwSignal<Vec<Value>> = RwSignal::new(Vec::new());
@@ -348,10 +348,10 @@ fn DevLog() -> impl IntoView {
         let d = s(r, "dir");
         (f == "all" || d == f || (f == "in" && d == "warn")) && !(r["ka"].as_bool().unwrap_or(false) && hide_ka.get())
     };
-    let to_end = move || {
+    let to_top = move || {
         request_animation_frame(move || {
             if let Some(l) = list.get_untracked() {
-                l.set_scroll_top(l.scroll_height());
+                l.set_scroll_top(0);
             }
         })
     };
@@ -368,10 +368,11 @@ fn DevLog() -> impl IntoView {
                     }
                     let new = r["rows"].as_array().cloned().unwrap_or_default();
                     if !new.is_empty() || first {
-                        let at_end = first
-                            || list
-                                .get_untracked()
-                                .is_none_or(|l| l.scroll_height() - l.scroll_top() - l.client_height() < 30);
+                        // who scrolled down to read keeps the place, whatever comes in at the top
+                        let read = list
+                            .get_untracked()
+                            .map(|l| (l.scroll_top(), l.scroll_height()))
+                            .filter(|(top, _)| *top > 0);
                         rows.try_update(|v| {
                             v.extend(new);
                             let n = v.len();
@@ -379,8 +380,12 @@ fn DevLog() -> impl IntoView {
                                 v.drain(..n - 600);
                             }
                         });
-                        if at_end {
-                            to_end();
+                        if let Some((top, h)) = read {
+                            request_animation_frame(move || {
+                                if let Some(l) = list.get_untracked() {
+                                    l.set_scroll_top(top + l.scroll_height() - h);
+                                }
+                            });
                         }
                     }
                     seq = new_seq;
@@ -394,6 +399,7 @@ fn DevLog() -> impl IntoView {
     let text = move || {
         rows.with_untracked(|v| {
             v.iter()
+                .rev()
                 .filter(|r| shown(r))
                 .map(|r| {
                     let arrow = match s(r, "dir") {
@@ -447,7 +453,7 @@ fn DevLog() -> impl IntoView {
         );
     };
     let fbtn = move |f: &'static str, label: &'static str| {
-        view! { <button class:sel=move || filter.get() == f on:click=move |_| { filter.set(f); to_end(); }>{label}</button> }
+        view! { <button class:sel=move || filter.get() == f on:click=move |_| { filter.set(f); to_top(); }>{label}</button> }
     };
     view! {
         <div class="apane" id="lpDev">
@@ -463,13 +469,11 @@ fn DevLog() -> impl IntoView {
             </div>
             <div id="devLog" node_ref=list>
                 {move || {
-                    let v: Vec<Value> = rows.with(|v| v.iter().filter(|r| shown(r)).cloned().collect());
+                    let v: Vec<Value> = rows.with(|v| v.iter().rev().filter(|r| shown(r)).take(400).cloned().collect());
                     if v.is_empty() {
                         return view! { <div class="empty">{tr("Noch keine Nachrichten")}</div> }.into_any();
                     }
-                    let skip = v.len().saturating_sub(400);
                     v.into_iter()
-                        .skip(skip)
                         .map(|r| {
                             let dir = s(&r, "dir").to_string();
                             let t = s(&r, "text").to_string();

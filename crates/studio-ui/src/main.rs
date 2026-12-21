@@ -7,6 +7,7 @@ mod deck;
 mod faces;
 mod frame;
 mod generator;
+mod gpu;
 mod market;
 mod model;
 mod panel;

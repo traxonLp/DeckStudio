@@ -12,6 +12,9 @@
 //! `localhost`) only if the user allowed it for that display (`Faces::local_allowed`). Otherwise the resolver
 //! drops local addresses and URLs or redirects to a local IP are refused, so neither a host name that points
 //! into the network nor a redirect from a public server gets around it.
+//!
+//! Three types read this computer instead of a document: `system` (load, sensors.rs), `media` (what is playing,
+//! media.rs) and `game` (the running game, game.rs). By the first rule their values stay in the picture.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -29,6 +32,8 @@ const MIN_EVERY: u64 = 60;
 const DEFAULT_EVERY: u64 = 300;
 /// Local files: how often to look at the modification time.
 const FILE_EVERY: u64 = 2;
+/// `system`, `media`, `game`: cheap to read, and their values change every second.
+const SENSOR_EVERY: u64 = 1;
 /// A source nobody rendered for this long is not fetched any more.
 const IDLE: Duration = Duration::from_secs(120);
 /// ... and forgotten after this long.
@@ -308,6 +313,9 @@ pub enum Kind {
     HttpText,
     FileJson,
     FileText,
+    System,
+    Media,
+    Game,
 }
 
 impl Kind {
@@ -317,12 +325,29 @@ impl Kind {
             "http-text" => Kind::HttpText,
             "file-json" => Kind::FileJson,
             "file-text" => Kind::FileText,
+            "system" => Kind::System,
+            "media" => Kind::Media,
+            "game" => Kind::Game,
             _ => return None,
         })
     }
 
     fn is_file(self) -> bool {
         matches!(self, Kind::FileJson | Kind::FileText)
+    }
+
+    fn is_http(self) -> bool {
+        matches!(self, Kind::HttpJson | Kind::HttpText)
+    }
+
+    /// Reads this computer; the type's name.
+    fn sensor(self) -> Option<&'static str> {
+        match self {
+            Kind::System => Some("system"),
+            Kind::Media => Some("media"),
+            Kind::Game => Some("game"),
+            _ => None,
+        }
     }
 
     fn is_json(self) -> bool {
@@ -334,10 +359,11 @@ impl Kind {
 pub struct SourceDef {
     pub id: String,
     pub kind: Kind,
-    /// URL (http-*) or path (file-*, only `{setting.x}`), placeholders not yet filled in
+    /// URL (http-*), path (file-*, only `{setting.x}`) or program (game, "" = find it), placeholders not yet
+    /// filled in
     target: String,
     every: u64,
-    /// placeholder name -> field path
+    /// placeholder name -> field path (none for a sensor: all its values under their own names)
     fields: Vec<(String, String)>,
     /// http-*: request headers, values with `{setting.…}` placeholders not yet filled in
     headers: Vec<(String, String)>,
@@ -363,12 +389,21 @@ impl SourceDef {
         }
         let ty = v["type"].as_str().unwrap_or("http-json");
         let kind = Kind::parse(ty).ok_or_else(|| i18n::trf!("{}: unbekannter Typ „{}“", id, ty))?;
-        let target = v[if kind.is_file() { "path" } else { "url" }].as_str().unwrap_or("").trim().to_string();
-        if target.is_empty() {
-            return Err(i18n::trf!("{}: {} fehlt", id, if kind.is_file() { "path" } else { "url" }));
+        let from = match kind {
+            Kind::HttpJson | Kind::HttpText => "url",
+            Kind::FileJson | Kind::FileText => "path",
+            Kind::System | Kind::Media | Kind::Game => "exe",
+        };
+        let target = v[from].as_str().unwrap_or("").trim().to_string();
+        if target.is_empty() && kind.sensor().is_none() {
+            return Err(i18n::trf!("{}: {} fehlt", id, from));
         }
-        let every = v["every"].as_u64().unwrap_or(if kind.is_file() { FILE_EVERY } else { DEFAULT_EVERY });
-        let every = if kind.is_file() { every.max(1) } else { every.max(MIN_EVERY) };
+        let (default, min) = match kind {
+            Kind::HttpJson | Kind::HttpText => (DEFAULT_EVERY, MIN_EVERY),
+            Kind::FileJson | Kind::FileText => (FILE_EVERY, 1),
+            Kind::System | Kind::Media | Kind::Game => (SENSOR_EVERY, 1),
+        };
+        let every = v["every"].as_u64().unwrap_or(default).max(min);
         let mut fields = Vec::new();
         for (name, path) in v["fields"].as_object().into_iter().flatten() {
             let path = path.as_str().unwrap_or("");
@@ -380,7 +415,7 @@ impl SourceDef {
         let mut headers = Vec::new();
         if let Some(h) = v.get("headers").filter(|h| !h.is_null()) {
             let h = h.as_object().ok_or_else(|| i18n::trf!("{}: headers muss ein Objekt sein", id))?;
-            if kind.is_file() && !h.is_empty() {
+            if !kind.is_http() && !h.is_empty() {
                 return Err(i18n::trf!("{}: headers gibt es nur bei http-*", id));
             }
             for (name, val) in h {
@@ -403,16 +438,25 @@ impl SourceDef {
         self.kind.is_file().then(|| self.target.strip_prefix("{setting.")?.strip_suffix('}')).flatten()
     }
 
+    /// For a source that reads this computer: `system`, `media` or `game`.
+    pub fn sensor(&self) -> Option<&'static str> {
+        self.kind.sensor()
+    }
+
     /// For `http-*`: the host part of the URL as written (it may contain `{setting.…}`).
     pub fn host(&self) -> Option<&str> {
         let rest = self.target.split_once("://")?.1;
         let host = rest.split(['/', '?', '#']).next()?;
-        Some(host.rsplit_once('@').map_or(host, |(_, h)| h)).filter(|h| !h.is_empty() && !self.kind.is_file())
+        Some(host.rsplit_once('@').map_or(host, |(_, h)| h)).filter(|h| !h.is_empty() && self.kind.is_http())
     }
 
     /// The URL or path with the settings filled in.
     fn resolve(&self, settings: &Map<String, Value>) -> Result<String, String> {
         let setting = |name: &str| setting_text(settings, name);
+        if self.kind.sensor().is_some() {
+            // an empty setting is fine: the game is found without it
+            return Ok(fill_settings(&self.target, settings, false).unwrap_or_default());
+        }
         if self.kind.is_file() {
             // the whole path must be one setting: a display can not pick files on its own
             let name = self
@@ -464,7 +508,7 @@ impl SourceDef {
     fn resolve_all(&self, settings: &Map<String, Value>, local: bool) -> Result<(String, Headers, String), String> {
         let target = self.resolve(settings)?;
         let headers = self.resolve_headers(settings)?;
-        let net = if local && !self.kind.is_file() { "|lan" } else { "" };
+        let net = if local && self.kind.is_http() { "|lan" } else { "" };
         let key = if headers.is_empty() {
             format!("{:?}{net}|{target}", self.kind)
         } else {
@@ -720,6 +764,12 @@ fn fetch(
     mtime: Option<SystemTime>,
     local: bool,
 ) -> Result<Option<(Value, Option<SystemTime>)>, String> {
+    match kind {
+        Kind::System => return Ok(Some((crate::sensors::read(), None))),
+        Kind::Media => return crate::media::read().map(|v| Some((v, None))),
+        Kind::Game => return Ok(Some((crate::game::read(target), None))),
+        _ => {}
+    }
     if kind.is_file() {
         let meta = std::fs::metadata(target).map_err(|e| i18n::trf!("Datei nicht lesbar ({})", e))?;
         let m = meta.modified().ok();
@@ -798,6 +848,7 @@ impl Hub {
         else {
             return;
         };
+        let start = Instant::now();
         let res = fetch(kind, &target, &headers, mtime, local);
         let mut m = self.map.lock();
         let Some(e) = m.get_mut(key) else { return };
@@ -805,7 +856,8 @@ impl Hub {
         let changed = match res {
             Ok(got) => {
                 e.fails = 0;
-                e.next = Instant::now() + Duration::from_secs(e.every);
+                // a little early, so that `every` 1 meets each tick of `start` and not every other one
+                e.next = start + Duration::from_millis(e.every * 1000 - 200);
                 let had_error = e.error.take().is_some();
                 match got {
                     Some((data, mt)) => {
@@ -871,6 +923,11 @@ impl Hub {
             // two displays with the same source: the shorter interval wins
             e.every = e.every.min(d.every);
             if let Some(data) = &e.data {
+                if d.fields.is_empty() && d.kind.sensor().is_some() {
+                    for (name, v) in data.as_object().into_iter().flatten() {
+                        out.insert(format!("{}.{name}", d.id), v.clone());
+                    }
+                }
                 for (name, path) in &d.fields {
                     if let Some(v) = lookup(data, path) {
                         out.insert(format!("{}.{name}", d.id), v);
@@ -895,7 +952,8 @@ impl Hub {
         defs.iter()
             .map(|d| {
                 let host = d.host();
-                let base = json!({"id": d.id, "host": host, "file": d.kind.is_file(), "local": host.is_some_and(is_local_host)});
+                let base = json!({"id": d.id, "host": host, "file": d.kind.is_file(), "sensor": d.kind.sensor(),
+                    "local": host.is_some_and(is_local_host)});
                 let e = d.resolve_all(settings, local).map(|(_, _, key)| m.get(&key));
                 let mut v = base;
                 match e {
@@ -934,7 +992,7 @@ impl Hub {
             .values()
             .map(|e| {
                 json!({
-                    "target": redact(&e.target),
+                    "target": e.kind.sensor().map_or_else(|| redact(&e.target), str::to_string),
                     "ok": e.data.is_some() && e.error.is_none(),
                     "age": e.at.map(age_minutes),
                     "error": e.error,
@@ -993,6 +1051,30 @@ mod tests {
         assert_eq!(format(None, "|0|n/a", false), "n/a");
         assert_eq!(format(None, "|", false), "");
         assert_eq!(xml_escape(r#"<b a="1">&'"#), "&lt;b a=&quot;1&quot;&gt;&amp;&apos;");
+    }
+
+    #[test]
+    fn sensors_need_no_target_and_give_all_values() {
+        let hub = Hub::new();
+        let game = SourceDef::parse(&json!({"id": "g", "type": "game", "exe": "{setting.exe}"})).unwrap();
+        assert_eq!((game.every, game.host()), (SENSOR_EVERY, None));
+        // the setting is empty: found without it
+        assert_eq!(game.resolve(&Map::new()).unwrap(), "");
+        let set: Map<String, Value> = [("exe".to_string(), json!("no-such-program.exe"))].into_iter().collect();
+        assert_eq!(game.resolve(&set).unwrap(), "no-such-program.exe");
+        let few = SourceDef::parse(&json!({"id": "f", "type": "game", "exe": "no-such-program.exe",
+            "fields": {"on": "running"}}))
+        .unwrap();
+        let defs = [game, few];
+        hub.values(&defs, &set, false);
+        for k in hub.due() {
+            hub.fetch_key(&k);
+        }
+        let v = hub.values(&defs, &set, false);
+        assert_eq!(v.get("g.running"), Some(&json!(0)));
+        assert_eq!((v.get("f.on"), v.get("f.running")), (Some(&json!(0)), None));
+        assert_eq!(v.get("g.@ok"), Some(&json!(1)));
+        assert!(SourceDef::parse(&json!({"id": "m", "type": "media", "headers": {"X-A": "1"}})).is_err());
     }
 
     #[test]

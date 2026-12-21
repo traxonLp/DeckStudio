@@ -75,8 +75,9 @@ page indicator, switch profile, brightness, small window, plus all actions of in
 
 **Own display** (small window, display **Own display**): Deck Studio draws the wide key itself, from an
 SVG design with placeholders for the time, settings and values from data sources (JSON or text from the web or from
-a file). It is sent every minute, every second with **Show seconds**, and as soon as new data arrives (only this
-key, without flicker). Everything else: [WATCHFACES.md](WATCHFACES.md) (in German).
+a file, load of the PC, the music or video that is playing, time played in the running game). With a second design,
+pressing the key switches between the two. It is sent every minute, every second with **Show seconds**, and as soon as new data arrives (only this
+key, without flicker). Everything else: [WATCHFACES.en.md](WATCHFACES.en.md).
 
 ## Ulanzi plugins and Marketplace
 

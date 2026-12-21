@@ -1051,6 +1051,7 @@ fn KeyPane() -> impl IntoView {
                 t.invert = src.invert;
                 t.label_size = src.label_size;
                 t.label_pos = src.label_pos.clone();
+                t.opacity = src.opacity;
                 t.dim = src.dim;
             }
         });
@@ -1137,6 +1138,7 @@ fn KeyPane() -> impl IntoView {
             {tile_range(g, tr("Größe"), 10.0, 95.0, |t| t.size, |t, v| t.size = v)}
             {tile_range(g, tr("Versatz X"), -50.0, 50.0, |t| t.dx, |t, v| t.dx = v)}
             {tile_range(g, tr("Versatz Y"), -50.0, 50.0, |t| t.dy, |t, v| t.dy = v)}
+            {tile_range(g, tr("Deckkraft"), 0.0, 100.0, |t| t.opacity, |t, v| t.opacity = v)}
             {tile_check(g, tr("Schatten"), "", |t| t.shadow, |t, v| t.shadow = v)}
             {tile_check(g, tr("Invertieren"), tr("Icon und Text zeigen den Hintergrund invertiert"), |t| t.invert, |t, v| t.invert = v)}
             <div class="grp">"Text"</div>
@@ -1165,7 +1167,7 @@ fn KeyPane() -> impl IntoView {
                 <button on:click=apply_all>{tr("Auf alle Tasten anwenden")}</button>
             </div>
             <p class="hint">
-                {tr("Überträgt Farbe, Größe, Versatz, Schatten, Invertieren, Textgröße und Abdunkeln – nicht Icon/Text.")}
+                {tr("Überträgt Farbe, Größe, Versatz, Deckkraft, Schatten, Invertieren, Textgröße und Abdunkeln – nicht Icon/Text.")}
             </p>
         </div>
     }
