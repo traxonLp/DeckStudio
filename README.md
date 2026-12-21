@@ -35,7 +35,7 @@ by Deck Studio itself and checked against its built-in signing key, so SmartScre
 
 ## Building
 
-Requirements: Rust (version from `rust-toolchain.toml`), [trunk](https://trunkrs.dev), and `cargo-tauri` for the
+Requirements: Rust (version from `rust-toolchain.toml`), [trunk](https://github.com/trunk-rs/trunk), and `cargo-tauri` for the
 installer.
 
 ```powershell
