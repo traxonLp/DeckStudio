@@ -624,7 +624,7 @@ body.blurred #titlebar .tb-mid { opacity:.55; }
 .upd .run .stp.err { border-color:rgba(255,210,125,.6); background:rgba(255,210,125,.05); color:var(--warn); }
 .upd .run .stp.err .no { border-color:var(--warn); } .upd .run .stp.err .d { color:var(--warn); }
 .upd .run .prog { display:flex; justify-content:space-between; gap:12px; margin-top:12px; font-size:9.5px; color:#9a9a9a; } .upd .run .prog b { color:#fff; }
-.upd .run .bar2 { margin-top:8px; } .upd .run .bar2 i.tick { animation:tickrun .9s linear infinite; }
+.upd .run .bar2 { margin-top:8px; } .upd .run .bar2 i.flow { animation:tickrun .9s linear infinite; }
 .upd .run .bar2.err i { background:repeating-linear-gradient(90deg, var(--warn) 0 2px, transparent 2px 4px); }
 .upd .run .errbox { margin-top:14px; padding:10px 12px; border:1px solid rgba(255,210,125,.6); color:var(--warn); line-height:1.6;
                     background:repeating-linear-gradient(-55deg, rgba(255,210,125,.07) 0 5px, transparent 5px 10px); }

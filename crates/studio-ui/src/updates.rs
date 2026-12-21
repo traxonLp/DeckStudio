@@ -205,7 +205,7 @@ fn run_view(
                     <b>{move || prog.get().1}</b>
                 </div>
                 <div class="bar2" class:err=failed>
-                    <i class:tick=move || prog.get().3 style=move || format!("width:{}%", prog.get().2)></i>
+                    <i class:flow=move || prog.get().3 style=move || format!("width:{}%", prog.get().2)></i>
                 </div>
                 <Show when=failed>
                     <div class="errbox">{move || job.with(|j| s(j, "error").to_string())}</div>
