@@ -117,14 +117,30 @@ fn has_alpha(img: &RgbaImage) -> bool {
     img.pixels().any(|p| p[3] < 255)
 }
 
-fn lossy(img: &RgbaImage, q: f32) -> Vec<u8> {
+/// A still WebP file.
+fn encode_webp(img: &RgbaImage, q: f32) -> Vec<u8> {
     let file = if has_alpha(img) {
         webp::Encoder::from_rgba(img.as_raw(), img.width(), img.height()).encode(q)
     } else {
         let rgb: Vec<u8> = img.pixels().flat_map(|p| [p[0], p[1], p[2]]).collect();
         webp::Encoder::from_rgb(&rgb, img.width(), img.height()).encode(q)
     };
-    bitstream(&file)
+    file.to_vec()
+}
+
+fn lossy(img: &RgbaImage, q: f32) -> Vec<u8> {
+    bitstream(&encode_webp(img, q))
+}
+
+/// Experiment "send key images as WebP": a PNG as a still WebP of the same size, if that is smaller. None for
+/// everything else (GIFs and WebPs stay as they are). Quality 90: on a D200 a wallpaper page went from 602 to
+/// 112 KB and was sent in 34 instead of 103 ms.
+pub fn still_webp(png: &[u8]) -> Option<Vec<u8>> {
+    if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return None;
+    }
+    let webp = encode_webp(&images::decode(png).ok()?.to_rgba8(), 90.0);
+    (is_webp(&webp) && webp.len() < png.len()).then_some(webp)
 }
 
 /// Animated WebP, every frame `ms` long. Opaque frames store only the rectangle that changed since the

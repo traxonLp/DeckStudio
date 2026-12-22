@@ -4,6 +4,7 @@
 
 mod api;
 mod deck;
+mod experiments;
 mod faces;
 mod frame;
 mod generator;
@@ -91,6 +92,9 @@ fn App() -> impl IntoView {
         </Show>
         <Show when=move || over() == Over::Upd>
             <updates::Updates />
+        </Show>
+        <Show when=move || over() == Over::Exp>
+            <experiments::Experiments />
         </Show>
         {move || st.info.get().map(|w| view! { <market::Info what=w /> })}
         <tour::TourHost />

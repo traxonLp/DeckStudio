@@ -52,6 +52,14 @@ fn input_file(e: &ev::Event) -> Option<web_sys::File> {
     f
 }
 
+/// "Updates", with the number of open ones.
+fn updates_label(st: Store) -> String {
+    match st.upd_n.get() {
+        0 => "Updates".to_string(),
+        n => trf!("Updates · {} offen", n),
+    }
+}
+
 #[component]
 pub fn Rail() -> impl IntoView {
     let st = use_store();
@@ -61,9 +69,9 @@ pub fn Rail() -> impl IntoView {
         let seen = st.log_seen.get();
         st.log.with(|l| l.iter().filter(|e| e.id > seen).count())
     };
-    let upd_tip = move || match st.upd_n.get() {
-        0 => "Updates".to_string(),
-        n => trf!("Updates · {} offen", n),
+    let about_tip = move || {
+        let t = if connected() { tr("Über · verbunden") } else { tr("Über · getrennt") };
+        if st.upd_n.get() == 0 { t.to_string() } else { format!("{t} · {}", updates_label(st)) }
     };
     let on_ulanzi_file = move |e: ev::Event| {
         let Some(f) = input_file(&e) else { return };
@@ -147,16 +155,16 @@ pub fn Rail() -> impl IntoView {
             </button>
             <button
                 class="rb"
-                class:on=move || over() == Over::Upd
-                aria-label=upd_tip
+                class:on=move || over() == Over::Exp
+                id="rbExp"
+                aria-label=tr("Experimente")
                 on:click=move |_| {
                     st.info.set(None);
-                    st.over.set(Over::Upd);
+                    st.over.set(Over::Exp);
                 }
             >
-                <span class="tip">{upd_tip}</span>
-                {svg(r#"<path d="M14 8a5 5 0 1 0-1.5 3.6"/><path d="M14 3v5h-5"/>"#)}
-                <span class="dot" class:hidden=move || st.upd_n.get() == 0></span>
+                <span class="tip">{tr("Experimente")}</span>
+                {svg(r#"<path d="M6.5 3h5M7.5 3v5L3.5 15h11l-4-7V3"/><path d="M5.5 11.5h7"/>"#)}
             </button>
             <button id="rbImport" class="rb" class:on=move || over() == Over::Import aria-label=tr("Importieren") on:click=move |e| toggle_fly(st, Over::Import, &e)>
                 <span class="tip">{tr("Importieren")}</span>
@@ -182,8 +190,9 @@ pub fn Rail() -> impl IntoView {
                 <span class="cnt" class:hidden=move || unread() == 0>{move || unread().min(99)}</span>
             </button>
             <button id="rbAbout" class="rb" class:on=move || over() == Over::About aria-label=tr("Über Deck Studio") on:click=move |e| toggle_fly(st, Over::About, &e)>
-                <span class="tip">{move || if connected() { tr("Über · verbunden") } else { tr("Über · getrennt") }}</span>
+                <span class="tip">{about_tip}</span>
                 {svg(r#"<circle cx="9" cy="9" r="6.5"/><path d="M9 8v4.5M9 5.5v.5"/>"#)}
+                <span class="dot" class:hidden=move || st.upd_n.get() == 0></span>
                 <span id="connDot" class:off=move || !connected()></span>
             </button>
             // outside the flyouts: they close before the file dialog answers
@@ -601,7 +610,7 @@ fn AboutFly() -> impl IntoView {
                 <div class="row">
                     <button on:click=move |_| { let _ = window().open_with_url_and_target(manual(), "_blank"); }>{tr("Anleitung")}</button>
                     <button on:click=move |_| api::post_bg("/api/open-data", json!({}))>{tr("Datenordner")}</button>
-                    <button on:click=move |_| st.over.set(Over::Upd)>"Updates"</button>
+                    <button class:primary=move || st.upd_n.get() != 0 on:click=move |_| st.over.set(Over::Upd)>{move || updates_label(st)}</button>
                     <button on:click=move |_| crate::tour::use_tour().start()>{tr("Tour starten")}</button>
                 </div>
             </div>

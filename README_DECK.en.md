@@ -95,11 +95,17 @@ no code of their own and therefore do not run.
 Plugins go to `plugins\`, profiles are imported, icon packs go to `iconpacks\`
 (the **Icon pack** link in the key editor).
 
+## Experiments
+
+The **Experiments** tab on the left holds settings that are still being tried out. All are off by default (`experiments` in `config.json`).
+
+- **Send key images as WebP (Q90)**: still images go to the deck as WebP instead of PNG. Measured with a wallpaper page: 112 instead of 602 KB, sent in 34 instead of 103 ms. Stored images stay unchanged; if the PNG is smaller, the PNG is sent.
+
 ## Deck Studio updates
 
 Deck Studio updates itself from the releases of [github.com/traxonLp/DeckStudio](https://github.com/traxonLp/DeckStudio) (`REPO` in `crates/deckd/src/selfupdate.rs`).
-The check runs together with the vendor updates (20 s after start, then every 6 hours, or **Check now**). The
-**Updates** button also shows a pending update.
+The check runs together with the vendor updates (20 s after start, then every 6 hours, or **Check now**). A dot
+on the **About Deck Studio** icon shows a pending update; the **Updates** button there opens the update window.
 
 **Update now** downloads `DeckStudio-Setup.exe` and its signature (`.sig`) from the latest release, checks
 the SHA-256 sum GitHub reports and the signature against the key built into deckd. It keeps the setup of the
@@ -122,8 +128,8 @@ GitHub and appear in the update window). Versions with `-` (e.g. `2.1.0-beta.1`)
 
 ## Vendor updates
 
-The **Updates** button checks at start (after 20 s) and then every 6 hours against the same Ulanzi servers as Ulanzi
-Studio. The number on the button shows how many updates are pending.
+Deck Studio checks at start (after 20 s) and then every 6 hours against the same Ulanzi servers as Ulanzi
+Studio. The **Updates** button under **About Deck Studio** shows how many updates are pending.
 
 - **Plugins**: the installed versions are compared with the Marketplace. Newer versions are installed automatically (can be turned off). The running plugin is stopped, its folder replaced and the new plugin started. If that fails, the old version keeps running.
 - **Ulanzi Studio**: `GET /deck/software?os=Windows&ver=…`. If there is a new version, a click downloads the official installer from `cdn.ulanzistudio.com` to `downloads\` in the data folder, checks the MD5 sum and starts it (with a UAC prompt).

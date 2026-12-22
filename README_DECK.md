@@ -95,10 +95,16 @@ keinen eigenen Code und laufen deshalb nicht.
 Plugins landen in `plugins\`, Profile werden importiert, Icon-Pakete in `iconpacks\`
 (Link „Icon-Paket“ im Tasten-Editor).
 
+## Experimente
+
+Der Reiter **Experimente** links enthält Einstellungen, die noch erprobt werden. Alle sind ab Werk aus (`experiments` in der `config.json`).
+
+- **Tastenbilder als WebP senden (Q90)**: Standbilder gehen als WebP statt PNG ans Deck. Gemessen an einer Wallpaper-Seite: 112 statt 602 KB, 34 statt 103 ms Sendezeit. Gespeicherte Bilder bleiben unverändert; ist das PNG kleiner, wird es gesendet.
+
 ## Deck-Studio-Updates
 
 Deck Studio aktualisiert sich selbst aus den Releases von [github.com/traxonLp/DeckStudio](https://github.com/traxonLp/DeckStudio) (`REPO` in `crates/deckd/src/selfupdate.rs`).
-Die Prüfung läuft mit den Hersteller-Updates (beim Start nach 20 s, dann alle 6 Stunden, oder „Jetzt prüfen“). Ein Update zeigt der Button **Updates** mit an.
+Die Prüfung läuft mit den Hersteller-Updates (beim Start nach 20 s, dann alle 6 Stunden, oder „Jetzt prüfen“). Ein offenes Update zeigt der Punkt am Symbol **Über Deck Studio**; dort öffnet der Button **Updates** das Update-Fenster.
 
 **Jetzt aktualisieren** lädt `DeckStudio-Setup.exe` und die Signatur (`.sig`) aus dem neuesten Release, prüft
 die SHA-256-Summe, die GitHub angibt, und die Signatur gegen den Schlüssel, der in deckd eingebaut ist. Das Setup der
@@ -121,7 +127,7 @@ nachbearbeitbar, sie erscheinen im Update-Fenster). Versionen mit `-` (z. B. `2.
 
 ## Hersteller-Updates
 
-Der Button **Updates** prüft beim Start (nach 20 s) und danach alle 6 Stunden dieselben Ulanzi-Server wie Ulanzi Studio. Die Zahl am Button zeigt, wie viele Updates offen sind.
+Deck Studio prüft beim Start (nach 20 s) und danach alle 6 Stunden dieselben Ulanzi-Server wie Ulanzi Studio. Der Button **Updates** unter **Über Deck Studio** zeigt, wie viele Updates offen sind.
 
 - **Plugins**: Die installierten Versionen werden mit dem Marketplace verglichen. Neuere Versionen werden automatisch installiert (abschaltbar). Dabei wird das laufende Plugin gestoppt, der Ordner getauscht und das neue Plugin gestartet. Schlägt das fehl, läuft die alte Version weiter.
 - **Ulanzi Studio**: `GET /deck/software?os=Windows&ver=…`. Ist eine neue Version da, lädt ein Klick den offiziellen Installer von `cdn.ulanzistudio.com` nach `downloads\` im Datenordner, prüft die MD5-Summe und startet ihn (mit UAC-Abfrage).

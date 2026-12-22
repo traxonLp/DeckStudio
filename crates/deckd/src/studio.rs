@@ -84,6 +84,8 @@ pub struct Studio {
     st: Mutex<State>,
     dev: RwLock<Option<Arc<D200>>>,
     png_cache: Mutex<HashMap<PngCacheKey, Option<Vec<u8>>>>,
+    /// Experiment "WebP": SHA-1 of a key's PNG -> what is sent instead (None: the PNG is smaller)
+    webp_cache: Mutex<HashMap<[u8; 20], Option<Vec<u8>>>>,
     pub plugins: OnceLock<Arc<PluginHost>>,
     pub updates: OnceLock<Arc<crate::updates::Updater>>,
     save_gen: AtomicU64,
@@ -237,6 +239,7 @@ impl Studio {
             }),
             dev: RwLock::new(None),
             png_cache: Mutex::new(HashMap::new()),
+            webp_cache: Mutex::new(HashMap::new()),
             plugins: OnceLock::new(),
             updates: OnceLock::new(),
             save_gen: AtomicU64::new(0),
@@ -756,6 +759,27 @@ impl Studio {
         s.cfg["pages"][&pid]["keys"].as_object().cloned().unwrap_or_default()
     }
 
+    /// What goes to the device for a key image: with the experiment "WebP" on, stills as WebP. Part of
+    /// `key_view`, so `shown` compares what is really sent: two PNGs can become the same WebP.
+    fn wire_image(&self, png: Vec<u8>) -> Vec<u8> {
+        use sha1::{Digest, Sha1};
+        if self.cfg_get(|c| c["experiments"]["webp"].clone()) != true {
+            return png;
+        }
+        let key: [u8; 20] = Sha1::digest(&png).into();
+        if let Some(v) = self.webp_cache.lock().get(&key) {
+            return v.clone().unwrap_or(png);
+        }
+        let webp = crate::anim::still_webp(&png);
+        let mut c = self.webp_cache.lock();
+        // a display with seconds adds a picture every second
+        if c.len() > 500 {
+            c.clear();
+        }
+        c.insert(key, webp.clone());
+        webp.unwrap_or(png)
+    }
+
     fn key_view(&self, k: &Value, c: u8, r: u8) -> KeyView {
         let a = k.get("action").cloned().unwrap_or(Value::Null);
         let mut png = self.icon_png(k.get("icon").and_then(Value::as_str), (c, r) == SMALL_WINDOW);
@@ -766,6 +790,7 @@ impl Studio {
         if let Some(seconds) = face_action(&a, (c, r)) {
             png = self.face_png(&a, seconds, (c, r), self.alt_on(None, &kname(c, r)));
         }
+        let png = png.map(|p| self.wire_image(p));
         KeyView { png, text, font: k.get("font").and_then(Value::as_object).cloned() }
     }
 
@@ -1510,6 +1535,43 @@ mod tests {
         assert_eq!(face_action(&face, SMALL_WINDOW), None);
         assert_eq!(face_action(&json!({"type": "smallwindow", "mode": 1}), SMALL_WINDOW), None);
         assert_eq!((face_size(SMALL_WINDOW), face_size((1, 1))), ("wide", "key"));
+    }
+
+    #[test]
+    fn webp_experiment_changes_only_what_is_sent() {
+        let dir = std::env::temp_dir().join(format!("deckd-webp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let st = Studio::new(Paths::resolve(Some(dir.clone()))).unwrap();
+        std::fs::create_dir_all(&st.paths.icons).unwrap();
+        // grainy like a photo, with a see-through corner
+        let img = image::RgbaImage::from_fn(196, 196, |x, y| {
+            let grain = ((x * 7919 + y * 104_729) ^ (x * y * 31)) % 24;
+            let v = (x / 2 + y / 2 + grain) as u8;
+            image::Rgba([v, v / 2 + 40, 220 - v, if x + y < 40 { 0 } else { 255 }])
+        });
+        let png = images::encode_png(&img);
+        std::fs::write(st.paths.icons.join("a.png"), &png).unwrap();
+        let sent = || st.key_view(&json!({"icon": "a.png"}), 0, 0).png.unwrap();
+        assert_eq!(sent(), png, "off by default");
+        st.st.lock().cfg["experiments"]["webp"] = json!(true);
+        let webp = sent();
+        assert!(crate::anim::is_webp(&webp) && webp.len() < png.len());
+        let back = images::decode(&webp).unwrap().to_rgba8();
+        assert_eq!((back.dimensions(), back.get_pixel(5, 5)[3], back.get_pixel(150, 150)[3]), ((196, 196), 0, 255));
+        assert_eq!(sent(), webp, "the same bytes from the cache");
+        assert_eq!(st.icon_png(Some("a.png"), false).unwrap(), png, "the editor keeps the PNG");
+        // a regular pattern is smaller as PNG and stays one
+        let plain = images::encode_png(&image::RgbaImage::from_fn(196, 196, |x, y| {
+            let v = ((x * x / 90 + y * 3) % 256) as u8;
+            image::Rgba([v, (y + 20) as u8, 255 - v, 255])
+        }));
+        assert_eq!(st.wire_image(plain.clone()), plain);
+        // already WebP or GIF: untouched
+        assert_eq!(st.wire_image(webp.clone()), webp);
+        assert_eq!(st.wire_image(b"GIF89a".to_vec()), b"GIF89a");
+        st.st.lock().cfg["experiments"]["webp"] = json!(false);
+        assert_eq!(sent(), png);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Pages a and b; a opens folder f, f opens folder g; nobody opens folder h.
