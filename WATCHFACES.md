@@ -388,8 +388,8 @@ Was der Player nicht meldet, fehlt (bei Livestreams z. B. Position und Länge): 
 | `seconds`, `minutes` | dieselbe Dauer als Zahl |
 | `since` | Startzeit, `20:15` |
 
-Als Spiel gilt ein Programm mit sichtbarem Fenster, das Windows als Spiel kennt (Game Bar) oder das im Ordner von
-Steam, Epic, Riot, Xbox, GOG, Ubisoft oder EA liegt. Sind es mehrere, zählt das im Vordergrund. Wird ein Spiel nicht
+Als Spiel gilt ein Programm mit sichtbarem Fenster, das Windows als Spiel kennt (Game Bar), das im Ordner von
+Steam, Epic, Riot, Xbox, GOG, Ubisoft oder EA liegt oder das mit RecompLauncher installiert ist. Sind es mehrere, zählt das im Vordergrund. Wird ein Spiel nicht
 erkannt, hilft `exe` mit einer Einstellung, in die man den Programmnamen einträgt (`Minecraft.exe`, auch ohne `.exe`):
 
 ```json

@@ -383,8 +383,8 @@ What the player does not report is missing (e.g. position and length of live str
 | `seconds`, `minutes` | the same length as a number |
 | `since` | Start time, `20:15` |
 
-A game is a program with a visible window that Windows knows as a game (Game Bar) or that lies in the folder of Steam,
-Epic, Riot, Xbox, GOG, Ubisoft or EA. If there are several, the one in the foreground counts. If a game is not
+A game is a program with a visible window that Windows knows as a game (Game Bar), that lies in the folder of Steam,
+Epic, Riot, Xbox, GOG, Ubisoft or EA, or that was installed with RecompLauncher. If there are several, the one in the foreground counts. If a game is not
 recognized, `exe` helps with a setting where the user enters the program name (`Minecraft.exe`, also without `.exe`):
 
 ```json
