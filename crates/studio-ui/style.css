@@ -602,8 +602,34 @@ body.blurred #titlebar .tb-mid { opacity:.55; }
 .upd .bar2 { height:6px; margin-top:10px; background:repeating-linear-gradient(90deg, var(--line2) 0 1px, transparent 1px 4px); }
 .upd .bar2 i { display:block; height:100%; width:0; background:repeating-linear-gradient(90deg, #fff 0 2px, transparent 2px 4px); transition:width .4s var(--ease); }
 /* .new: something to update (inverted badge); .warn: an error, in the warning colour like the rest of the app */
-.upd .ok2 { color:var(--fg); } .upd .new { color:#000; background:#fff; padding:0 5px; font-weight:700; } .upd .warn { color:var(--warn); }
-.upd label > span { width:auto; }
+.upd .new { color:#000; background:#fff; padding:0 5px; font-weight:700; } .upd .warn { color:var(--warn); }
+/* one row per part: icon, name and version, button or state; .u-more unfolds, .u-sub is always there */
+.upd .u-hd { display:flex; align-items:center; gap:14px; padding:18px 34px 16px 20px; border-bottom:1px solid var(--line); }
+.upd .u-hd .nm { font:400 15px/1.2 var(--wide); letter-spacing:.14em; color:#fff; text-transform:uppercase; }
+.upd .u-hd .au { color:var(--muted); font-size:9.5px; margin-top:5px; }
+.upd .u-err { padding:10px 20px; border-bottom:1px solid var(--line); font-size:9.5px; }
+.upd .u-list { padding:0 20px; }
+.upd .u-row { display:grid; grid-template-columns:24px minmax(0,1fr) auto; gap:0 14px; align-items:center; padding:15px 0; border-bottom:1px solid var(--line); }
+.upd .u-row:last-child { border-bottom:0; }
+.upd .u-row .ic { color:var(--muted); font-size:14px; text-align:center; } .upd .u-row.hot .ic { color:#fff; }
+.upd .u-row .n { font-weight:700; color:#fff; letter-spacing:.04em; }
+.upd .u-row .v { color:var(--muted); font-size:9.5px; } .upd .u-row div.v { margin-top:2px; } .upd .u-row .v.warn { color:var(--warn); }
+.upd .u-row .v b { color:#000; background:#fff; padding:0 5px; }
+.upd .u-row .st { color:var(--muted); font-size:9.5px; letter-spacing:.12em; text-transform:uppercase; } .upd .u-row .st i { color:#fff; font-size:9px; margin-right:3px; }
+.upd .u-more { grid-column:2/-1; margin-top:12px; border-left:1px solid var(--line2); padding:2px 0 2px 12px; line-height:1.65; font-size:10.5px; max-height:200px; overflow-y:auto; }
+.upd .u-more h5 { margin:8px 0 3px; font:700 9.5px var(--mono); letter-spacing:.14em; text-transform:uppercase; color:var(--muted); }
+.upd .u-more h5:first-child { margin-top:0; } .upd .u-more p { margin:0 0 5px; }
+.upd .u-more .pl { display:flex; align-items:center; gap:6px; padding:3px 0; }
+.upd .u-sub { grid-column:2/-1; margin-top:8px; color:var(--muted); font-size:9.5px; line-height:1.6; } .upd .u-sub.warn { color:var(--warn); }
+.upd .u-sub .bar2 { margin:0 0 4px; }
+.upd button.lnk { clip-path:none; background:none; border:0; border-bottom:1px solid var(--line2); padding:0; min-height:0; margin-left:8px;
+                  font-size:9.5px; font-weight:500; letter-spacing:.02em; text-transform:none; }
+.upd button.lnk:hover:not(:disabled) { border-color:#fff; }
+.upd .u-set { border-top:1px solid var(--line); padding:14px 20px 16px; display:grid; gap:11px; }
+.upd .u-set .s { display:flex; justify-content:space-between; align-items:center; gap:14px; }
+.upd .u-set small { color:var(--muted); font-size:9.5px; margin-left:8px; }
+.upd .u-ft { border-top:1px solid var(--line); padding:11px 20px; color:var(--muted); font-size:9.5px; display:flex; justify-content:space-between; align-items:center; }
+@media (max-width:560px) { .upd .u-row { grid-template-columns:20px minmax(0,1fr); gap:8px 12px; } .upd .u-row > button, .upd .u-row > .st { grid-column:2; justify-self:start; } .upd .u-set small { display:block; margin-left:0; } }
 /* a running Deck Studio update: steps (.done / .on / .err / .todo), progress, D200 note */
 .upd .run .hd .ico { width:72px; height:72px; flex-shrink:0; display:flex; align-items:center; justify-content:center; border:1px solid var(--line); background:#000; font-size:26px; color:#fff; }
 .upd .run .hd .ico.err, .upd .run .hd .nm.warn { color:var(--warn); }

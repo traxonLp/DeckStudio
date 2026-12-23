@@ -107,7 +107,7 @@ Deck Studio updates itself from the releases of [github.com/traxonLp/DeckStudio]
 The check runs together with the vendor updates (20 s after start, then every 6 hours, or **Check now**). A dot
 on the **About Deck Studio** icon shows a pending update; the **Updates** button there opens the update window.
 
-**Update now** downloads `DeckStudio-Setup.exe` and its signature (`.sig`) from the latest release, checks
+**Update** next to Deck Studio downloads `DeckStudio-Setup.exe` and its signature (`.sig`) from the latest release, checks
 the SHA-256 sum GitHub reports and the signature against the key built into deckd. It keeps the setup of the
 running version as `updates\previous-setup.exe`, then the new setup installs without questions (`/P`, only
 with a progress window) and restarts deckd. The page reloads by itself afterwards. The data is never touched.
@@ -142,7 +142,7 @@ Studio. The **Updates** button under **About Deck Studio** shows how many update
 
 - **Plugins**: the installed versions are compared with the Marketplace. Newer versions are installed automatically (can be turned off). The running plugin is stopped, its folder replaced and the new plugin started. If that fails, the old version keeps running.
 - **Ulanzi Studio**: `GET /deck/software?os=Windows&ver=…`. If there is a new version, a click downloads the official installer from `cdn.ulanzistudio.com` to `downloads\` in the data folder, checks the MD5 sum and starts it (with a UAC prompt).
-- **D200 firmware**: `GET /deck/firmware?pid=d200&ver=…`. Ulanzi Studio ships the firmware itself (`defProfile/D200/bin/01` = app, `bin/02/01` = system image) and flashes it as soon as the device is connected. Deck Studio does not write firmware: the transfer command is undocumented, and a wrong attempt could brick the device. **Check firmware with Ulanzi Studio** starts Ulanzi Studio. Deck Studio releases the D200 while Ulanzi Studio is running and takes it back afterwards.
+- **D200 firmware**: `GET /deck/firmware?pid=d200&ver=…`. Ulanzi Studio ships the firmware itself (`defProfile/D200/bin/01` = app, `bin/02/01` = system image) and flashes it as soon as the device is connected. Deck Studio does not write firmware: the transfer command is undocumented, and a wrong attempt could brick the device. **Check with Ulanzi Studio** starts Ulanzi Studio. Deck Studio releases the D200 while Ulanzi Studio is running and takes it back afterwards.
 
 ## Protocol (crates/d200-proto)
 

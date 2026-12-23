@@ -106,7 +106,7 @@ Experimentelle Versionen haben links zusätzlich den Reiter **Experimente** mit 
 Deck Studio aktualisiert sich selbst aus den Releases von [github.com/traxonLp/DeckStudio](https://github.com/traxonLp/DeckStudio) (`REPO` in `crates/deckd/src/selfupdate.rs`).
 Die Prüfung läuft mit den Hersteller-Updates (beim Start nach 20 s, dann alle 6 Stunden, oder „Jetzt prüfen“). Ein offenes Update zeigt der Punkt am Symbol **Über Deck Studio**; dort öffnet der Button **Updates** das Update-Fenster.
 
-**Jetzt aktualisieren** lädt `DeckStudio-Setup.exe` und die Signatur (`.sig`) aus dem neuesten Release, prüft
+**Aktualisieren** neben Deck Studio lädt `DeckStudio-Setup.exe` und die Signatur (`.sig`) aus dem neuesten Release, prüft
 die SHA-256-Summe, die GitHub angibt, und die Signatur gegen den Schlüssel, der in deckd eingebaut ist. Das Setup der
 laufenden Version legt es als `updates\previous-setup.exe` ab, dann installiert das neue Setup ohne Rückfragen (`/P`, nur
 mit Fortschrittsfenster) und startet deckd neu. Die Seite lädt danach von selbst. Die Daten werden nie angefasst.
@@ -140,7 +140,7 @@ Deck Studio prüft beim Start (nach 20 s) und danach alle 6 Stunden dieselben Ul
 
 - **Plugins**: Die installierten Versionen werden mit dem Marketplace verglichen. Neuere Versionen werden automatisch installiert (abschaltbar). Dabei wird das laufende Plugin gestoppt, der Ordner getauscht und das neue Plugin gestartet. Schlägt das fehl, läuft die alte Version weiter.
 - **Ulanzi Studio**: `GET /deck/software?os=Windows&ver=…`. Ist eine neue Version da, lädt ein Klick den offiziellen Installer von `cdn.ulanzistudio.com` nach `downloads\` im Datenordner, prüft die MD5-Summe und startet ihn (mit UAC-Abfrage).
-- **D200-Firmware**: `GET /deck/firmware?pid=d200&ver=…`. Ulanzi Studio bringt die Firmware selbst mit (`defProfile/D200/bin/01` = App, `bin/02/01` = Systemimage) und spielt sie auf, sobald das Gerät verbunden ist. Deck Studio schreibt keine Firmware: Der Übertragungsbefehl ist nicht dokumentiert, und ein falscher Versuch könnte das Gerät unbrauchbar machen. „Firmware über Ulanzi Studio prüfen“ startet Ulanzi Studio. Deck Studio gibt das D200 frei, solange Ulanzi Studio läuft, und übernimmt es danach wieder.
+- **D200-Firmware**: `GET /deck/firmware?pid=d200&ver=…`. Ulanzi Studio bringt die Firmware selbst mit (`defProfile/D200/bin/01` = App, `bin/02/01` = Systemimage) und spielt sie auf, sobald das Gerät verbunden ist. Deck Studio schreibt keine Firmware: Der Übertragungsbefehl ist nicht dokumentiert, und ein falscher Versuch könnte das Gerät unbrauchbar machen. „Über Ulanzi Studio prüfen“ startet Ulanzi Studio. Deck Studio gibt das D200 frei, solange Ulanzi Studio läuft, und übernimmt es danach wieder.
 
 ## Protokoll (crates/d200-proto)
 

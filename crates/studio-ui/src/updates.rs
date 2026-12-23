@@ -250,6 +250,36 @@ fn run_view(
     .into_any()
 }
 
+/// Right end of a row with nothing to do. `ok`: the check went through.
+fn status(ok: bool) -> impl IntoView {
+    if ok {
+        view! { <span class="st"><i class="fa-solid fa-check"></i> {tr("Aktuell")}</span> }.into_any()
+    } else {
+        view! { <span class="st">{tr("Nicht geprüft")}</span> }.into_any()
+    }
+}
+
+/// Link that unfolds the details of a row.
+fn more(open: RwSignal<bool>, label: &'static str) -> impl IntoView {
+    view! {
+        <button class="lnk" aria-expanded=move || open.get().to_string() on:click=move |_| open.update(|o| *o = !*o)>
+            {label}
+        </button>
+    }
+}
+
+/// GitHub release notes: headings, paragraphs and list items, without the Markdown marks.
+fn notes_view(md: &str) -> impl IntoView {
+    md.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            let text = l.trim_start_matches(['#', '-', '*', ' ']).replace("**", "").replace('`', "");
+            if l.starts_with('#') { view! { <h5>{text}</h5> }.into_any() } else { view! { <p>{text}</p> }.into_any() }
+        })
+        .collect_view()
+}
+
 #[component]
 pub fn Updates() -> impl IntoView {
     let st = use_store();
@@ -271,6 +301,9 @@ pub fn Updates() -> impl IntoView {
     // the body is rebuilt on every change (download progress …): the confirm steps live out here
     let (arm_app, arm_back, arm_studio, arm_fw) =
         (RwSignal::new(false), RwSignal::new(false), RwSignal::new(false), RwSignal::new(false));
+    // so does what is unfolded, and whether plugins are being updated
+    let (open_app, open_plugins, open_studio) = (RwSignal::new(false), RwSignal::new(false), RwSignal::new(false));
+    let plugins_busy = RwSignal::new(false);
     {
         // while open: refresh every second (checks, downloads and installs report progress here)
         let alive = alive.clone();
@@ -328,6 +361,7 @@ pub fn Updates() -> impl IntoView {
         });
     };
     let update_plugins = move |uuids: Value| {
+        plugins_busy.set(true);
         spawn_local(async move {
             let r = api::post("/api/updates/plugins", &json!({ "uuids": uuids }))
                 .await
@@ -339,6 +373,7 @@ pub fn Updates() -> impl IntoView {
                 st.toast(f.as_str().unwrap_or(tr("Update fehlgeschlagen")), true, None);
             }
             refresh(false).await;
+            plugins_busy.try_set(false);
             TimeoutFuture::new(1500).await;
             st.load_plugins().await;
         });
@@ -359,401 +394,321 @@ pub fn Updates() -> impl IntoView {
         let v = u.get();
         if v.is_null() || v["checked"].as_f64().unwrap_or(0.0) == 0.0 {
             return view! {
-                <div class="hd">
-                    <div class="nm" style="flex:1">"UPDATES"</div>
+                <div class="u-hd">
+                    <div class="nm grow">"Updates"</div>
                     <button class="icon" aria-label=tr("Schließen") on:click=move |_| close()><i class="fa-solid fa-xmark"></i></button>
                 </div>
                 {spinner(tr("Prüfe Deck Studio, Plugins, Ulanzi Studio und D200-Firmware …"))}
             }
             .into_any();
         }
-        let studio = &v["studio"];
-        let fw = &v["firmware"];
-        let dl = &v["download"];
-        let bund = &fw["bundled"];
-        let dev = &fw["device"];
-        let app = &v["app"];
-        let ar = &app["release"];
-        let aj = &app["job"];
-        let aj_state = s(aj, "state").to_string();
-        let a_busy = matches!(aj_state.as_str(), "loading" | "installing" | "restarting");
+        let (app, studio, fw, dl) = (&v["app"], &v["studio"], &v["firmware"], &v["download"]);
         let checking = v["checking"].as_bool().unwrap_or(false);
         let checked = v["checked"].as_f64().unwrap_or(0.0);
+        let err = s(&v, "error").to_string();
+        // deckd reports what it could not check as "<part>: <error>; …"
+        let ok = |part: &str| status(!err.contains(&format!("{part}: ")));
+
+        // ---- Deck Studio
+        let ar = &app["release"];
+        let ver = s(app, "current").to_string();
+        let new_ver = s(ar, "version").to_string();
         let available = app["available"].as_bool().unwrap_or(false);
         // an experimental build on the stable channel: the stable release is older, going there is an own step
         let switch = app["switch"].as_bool().unwrap_or(false);
-        let experimental = app["experimental"].as_bool().unwrap_or(false);
-        let has_release = !ar.is_null();
+        let has_asset = !ar["asset"].is_null();
+        let notes = s(ar, "notes").to_string();
+        let app_row = view! {
+            <div class="u-row" class:hot=available || switch>
+                <i class="ic fa-solid fa-download"></i>
+                <div>
+                    <div class="n">"Deck Studio"</div>
+                    <div class="v">
+                        {if switch {
+                            trf!("{} · aktuelle stabile Version: {}", ver, new_ver).into_any()
+                        } else if available {
+                            view! { {ver} " → " <b>{new_ver.clone()}</b> }.into_any()
+                        } else {
+                            ver.into_any()
+                        }}
+                        {(available && !notes.is_empty()).then(|| more(open_app, tr("Was ist neu?")))}
+                    </div>
+                    {((available || switch) && !has_asset).then(|| view! {
+                        <div class="v warn">{trf!("Dem Release {} fehlt der Installer.", new_ver)}</div>
+                    })}
+                    {(s(&app["job"], "state") == "error").then(|| view! {
+                        <div class="v warn">{s(&app["job"], "error").to_string()}</div>
+                    })}
+                </div>
+                {if available || switch {
+                    view! {
+                        <ConfirmButton
+                            label=if switch { tr("Zu Stable wechseln") } else { tr("Aktualisieren") }
+                            confirm=tr("Installieren & neu starten?")
+                            class="primary"
+                            disabled=Signal::derive(move || !has_asset)
+                            armed=arm_app
+                            on=move || run("/api/updates/app")
+                        />
+                    }
+                    .into_any()
+                } else {
+                    status(!ar.is_null() && !err.contains("Deck Studio: ")).into_any()
+                }}
+                {available.then(|| view! {
+                    <div class="u-more" class:hidden=move || !open_app.get()>{notes_view(&notes)}</div>
+                })}
+            </div>
+        };
+
+        // ---- plugins
         let plugins = v["plugins"].as_array().cloned().unwrap_or_default();
+        let n_plugins = plugins.len();
+        let plugin_list = plugins
+            .into_iter()
+            .map(|p| {
+                let uuid = s(&p, "uuid").to_string();
+                let one = uuid.clone();
+                view! {
+                    <div class="pl">
+                        <span class="grow">
+                            {s(&p, "name").to_string()}
+                            <span class="v">
+                                {format!(
+                                    " {} → {}{}",
+                                    [s(&p, "installed"), "?"].into_iter().find(|x| !x.is_empty()).unwrap_or("?"),
+                                    s(&p, "available"),
+                                    if p["builtin"] == true { tr(" · ersetzt die Ulanzi-Studio-Kopie") } else { "" },
+                                )}
+                            </span>
+                        </span>
+                        <button class="lnk" on:click=move |_| st.info.set(Some(InfoWhat::Plugin(uuid.clone())))>"Details"</button>
+                        {(n_plugins > 1).then(|| view! {
+                            <button
+                                class="lnk"
+                                disabled=move || plugins_busy.get()
+                                on:click=move |_| update_plugins(json!([one.clone()]))
+                            >
+                                {tr("Aktualisieren")}
+                            </button>
+                        })}
+                    </div>
+                }
+            })
+            .collect_view();
+        let plugin_row = view! {
+            <div class="u-row" class:hot=n_plugins != 0>
+                <i class="ic fa-solid fa-puzzle-piece"></i>
+                <div>
+                    <div class="n">"Plugins"</div>
+                    <div class="v">
+                        {move || match n_plugins {
+                            0 => trf!("{} installiert", st.plugins.with(|p| p["plugins"].as_array().map_or(0, Vec::len))),
+                            1 => tr("1 Update").to_string(),
+                            n => trf!("{} Updates", n),
+                        }}
+                        {(n_plugins != 0).then(|| more(open_plugins, tr("Anzeigen")))}
+                    </div>
+                </div>
+                {if n_plugins == 0 {
+                    ok("Marketplace").into_any()
+                } else {
+                    view! {
+                        <button disabled=move || plugins_busy.get() on:click=move |_| update_plugins(Value::Null)>
+                            {move || plugins_busy.get().then(|| view! { <i class="fa-solid fa-circle-notch spin"></i> })}
+                            {tr("Aktualisieren")}
+                        </button>
+                    }
+                    .into_any()
+                }}
+                {(n_plugins != 0).then(|| view! {
+                    <div class="u-more" class:hidden=move || !open_plugins.get()>{plugin_list}</div>
+                })}
+            </div>
+        };
+
+        // ---- Ulanzi Studio
         let st_inst = s(studio, "installed").to_string();
         let st_avail = s(studio, "available").to_string();
-        let fact = |k: &'static str, val: String, cls: &'static str| {
-            view! { <div><span>{k}</span><b class=cls style="font-weight:500">{val}</b></div> }
-        };
-        let ver = s(app, "current").to_string();
-        let next = {
-            let d = js_sys::Date::new(&((checked + 6.0 * 3600.0) * 1000.0).into());
-            trf!("{}:{} Uhr", format!("{:02}", d.get_hours()), format!("{:02}", d.get_minutes()))
-        };
-        let fw_bundled = if s(bund, "app").is_empty() {
-            "–".to_string()
-        } else {
-            let sys = s(bund, "system");
-            format!("App {}{}", s(bund, "app"), if sys.is_empty() { String::new() } else { format!(" · System {sys}") })
-        };
-        let online = &fw["online"];
-        let facts = view! {
-            <div class="facts">
-                {fact(
-                    "Deck Studio",
-                    format!("v{ver}{}", if available { format!(" → {}", s(ar, "version")) } else if has_release && !switch { tr(" · aktuell").into() } else { String::new() }),
-                    if available { "new" } else if has_release && !switch { "ok2" } else { "" },
-                )}
-                {fact(
-                    tr("Plugin-Updates"),
-                    if plugins.is_empty() { tr("alles aktuell").into() } else { trf!("{} verfügbar", plugins.len()) },
-                    if plugins.is_empty() { "ok2" } else { "new" },
-                )}
-                {fact(
-                    "Ulanzi Studio",
-                    if st_inst.is_empty() {
-                        tr("nicht installiert").into()
-                    } else {
-                        format!("v{st_inst}{}", if st_avail.is_empty() { tr(" · aktuell").into() } else { format!(" → {st_avail}") })
-                    },
-                    if !st_avail.is_empty() { "new" } else if !st_inst.is_empty() { "ok2" } else { "" },
-                )}
-                {fact(tr("D200-Firmware (Gerät)"), [s(dev, "version"), tr("meldet keine Version")].into_iter().find(|x| !x.is_empty()).unwrap_or("").to_string(), "")}
-                {fact(tr("Firmware in Ulanzi Studio"), fw_bundled, "")}
-                {fact(
-                    "Firmware online",
-                    if online.is_null() { tr("nichts Neueres").into() } else { trf!("neu: {}", s(online, "version")) },
-                    if online.is_null() { "ok2" } else { "new" },
-                )}
-                {fact(tr("Nächste Prüfung"), next, "")}
-            </div>
-        };
-        // ---- Deck Studio
-        let app_sec = if available || switch {
-            let title = s(ar, "title");
-            let head = format!(
-                "{}{}{}",
-                if !title.is_empty() && title != format!("v{}", s(ar, "version")) {
-                    title.to_string()
-                } else {
-                    format!("Version {}", s(ar, "version"))
-                },
-                ar["asset"]["size"].as_f64().map(|b| format!(" · {}", kb(b))).unwrap_or_default(),
-                ar["published"]
-                    .as_str()
-                    .map(|p| format!(
-                        " · {}",
-                        String::from(
-                            js_sys::Date::new(&p.into())
-                                .to_locale_date_string(i18n::get().locale(), &JsValue::UNDEFINED)
-                        )
-                    ))
-                    .unwrap_or_default(),
-            );
-            let notes = s(ar, "notes").to_string();
-            let has_asset = !ar["asset"].is_null();
-            let to = s(ar, "version").to_string();
-            let btn_label = match aj_state.as_str() {
-                "loading" => tr("Lädt …"),
-                "installing" => tr("Installiert …"),
-                "restarting" => tr("Startet neu …"),
-                _ if switch => tr("Zu Stable wechseln"),
-                _ => tr("Jetzt aktualisieren"),
-            };
-            view! {
-                {switch.then(|| view! {
-                    <div class="note">
-                        {trf!("Du nutzt die experimentelle Version {}. Die aktuelle stabile ist {}. Du kannst jetzt zurückwechseln oder auf die nächste stabile Version warten.", ver, to)}
+        let has_studio = !st_inst.is_empty();
+        let st_notes = de_ent(s(studio, "notes"));
+        let dl_state = s(dl, "state").to_string();
+        let loading = dl_state == "loading";
+        let progress = (!dl.is_null()).then(|| {
+            let (done, total) = (dl["done"].as_f64().unwrap_or(0.0), dl["total"].as_f64().unwrap_or(0.0));
+            match dl_state.as_str() {
+                "loading" => view! {
+                    <div class="u-sub">
+                        <div class="bar2"><i style=pct(done, total)></i></div>
+                        {if total > 0.0 { format!("{} / {}", mb(done), mb(total)) } else { mb(done) }}
                     </div>
-                })}
-                <div class="note">{head}</div>
-                {(!notes.is_empty()).then(|| view! { <div class="notes txt note">{notes}</div> })}
-                <div style="display:flex;gap:8px;align-items:center">
-                    <span class="note" style="flex:1">
-                        {if has_asset {
-                            trf!(
-                                "Lädt den Installer von github.com/{}, prüft die Signatur und installiert Deck Studio {}. Das D200 ist dabei ein paar Sekunden getrennt, deine Daten bleiben unberührt.",
-                                s(app, "repo"),
-                                to
-                            )
-                            .into_any()
-                        } else {
-                            view! { <span class="warn">{trf!("Dem Release {} fehlt der Installer.", to)}</span> }.into_any()
-                        }}
-                    </span>
-                    <ConfirmButton
-                        label=btn_label
-                        confirm=tr("Installieren & neu starten?")
-                        class="primary"
-                        disabled=Signal::derive(move || a_busy || !has_asset)
-                        armed=arm_app
-                        on=move || run("/api/updates/app")
-                    />
-                </div>
-            }
-                .into_any()
-        } else {
-            view! {
-                <div class="note" class:ok2=has_release>
-                    {if has_release { trf!("Deck Studio {} ist die neueste Version.", ver) } else { tr("Konnte nicht prüfen (siehe oben).").into() }}
-                </div>
-            }
-                .into_any()
-        };
-        let job = (!aj.is_null()).then(|| {
-            let (done, total) = (aj["done"].as_f64().unwrap_or(0.0), aj["total"].as_f64().unwrap_or(0.0));
-            let line = match aj_state.as_str() {
-                "error" => view! { <span class="warn">{s(aj, "error").to_string()}</span> }.into_any(),
-                "restarting" => view! {
-                    <i class="fa-solid fa-circle-notch spin"></i>
-                    "\u{a0}" {tr("Deck Studio startet neu, die Seite lädt danach von selbst …")}
                 }
                 .into_any(),
-                "installing" => trf!("Installiere {} …", s(aj, "to")).into_any(),
-                _ => format!("{}{}", kb(done), if total > 0.0 { format!(" / {}", kb(total)) } else { String::new() })
-                    .into_any(),
-            };
-            view! {
-                {(aj_state == "loading").then(|| view! { <div class="bar2"><i style=pct(done, total)></i></div> })}
-                <div class="note" style="margin-top:4px">{line}</div>
+                "error" => view! { <div class="u-sub warn">{s(dl, "error").to_string()}</div> }.into_any(),
+                _ => view! { <div class="u-sub">{tr("Installer gestartet – bitte dort bestätigen.")}</div> }.into_any(),
             }
         });
-        let channel = view! {
-            <div class="row2" style="margin-top:8px">
-                <div style="flex:1;min-width:0">
-                    <b>{tr("Experimentelle Versionen")}</b>
-                    <div class="note">
-                        {tr("Neue Funktionen früher testen. Diese Versionen können Fehler haben. Aus: nur stabile Versionen.")}
+        let studio_row = view! {
+            <div class="u-row" class:hot=!st_avail.is_empty()>
+                <i class="ic fa-solid fa-desktop"></i>
+                <div>
+                    <div class="n">"Ulanzi Studio"</div>
+                    <div class="v">
+                        {if !has_studio {
+                            tr("Nicht installiert, nur für Firmware-Updates nötig").into_any()
+                        } else if st_avail.is_empty() {
+                            st_inst.into_any()
+                        } else {
+                            view! { {st_inst} " → " <b>{st_avail.clone()}</b> }.into_any()
+                        }}
+                        {(!st_avail.is_empty() && !st_notes.is_empty()).then(|| more(open_studio, tr("Was ist neu?")))}
                     </div>
                 </div>
-                <Switch
-                    on=Signal::derive(move || experimental)
-                    disabled=Signal::derive(move || a_busy || switching.get())
-                    title=tr("Experimentelle Versionen")
-                    toggle=set_channel
-                />
+                {if !st_avail.is_empty() {
+                    view! {
+                        <ConfirmButton
+                            label=match dl_state.as_str() {
+                                "loading" => tr("Lädt …"),
+                                "started" => tr("Installer erneut starten"),
+                                _ => tr("Aktualisieren"),
+                            }
+                            confirm=tr("Herunterladen & starten?")
+                            class=""
+                            disabled=Signal::derive(move || loading)
+                            armed=arm_studio
+                            on=move || run("/api/updates/studio")
+                        />
+                    }
+                    .into_any()
+                } else if has_studio {
+                    ok("Ulanzi Studio").into_any()
+                } else {
+                    ().into_any()
+                }}
+                {progress}
+                {(!st_avail.is_empty()).then(|| view! {
+                    <div class="u-more txt" class:hidden=move || !open_studio.get()>{st_notes}</div>
+                })}
             </div>
         };
-        let backup = s(app, "backup").to_string();
-        let rollback = (!backup.is_empty() && !a_busy).then(|| {
+
+        // ---- D200 firmware (only Ulanzi Studio writes it)
+        let needed = fw["needed"].as_bool().unwrap_or(false);
+        let dev_ver = s(&fw["device"], "version").to_string();
+        let bundled = s(&fw["bundled"], "app").to_string();
+        let fw_new =
+            [s(&fw["online"], "version"), &bundled].into_iter().find(|x| !x.is_empty()).unwrap_or("").to_string();
+        let fw_known = !dev_ver.is_empty();
+        let check_fw = move || {
+            spawn_local(async move {
+                match api::post("/api/updates/firmware", &json!({})).await {
+                    Ok(r) if r["error"].is_string() => st.toast(s(&r, "error"), true, None),
+                    Err(e) => st.toast(&e, true, None),
+                    Ok(_) => st.log(tr("Ulanzi Studio gestartet (Firmware-Prüfung)"), false, true, None),
+                }
+            });
+        };
+        let fw_button = move |label: &'static str, class: &'static str| {
             view! {
-                <div style="display:flex;gap:8px;align-items:center;margin-top:8px">
-                    <span class="note" style="flex:1">
-                        {trf!("Version {} ist gesichert. Läuft etwas nicht, geht es damit zurück.", backup)}
+                <ConfirmButton
+                    label=label
+                    confirm=tr("Ulanzi Studio starten?")
+                    class=class
+                    disabled=Signal::derive(move || !has_studio)
+                    armed=arm_fw
+                    on=check_fw
+                />
+            }
+        };
+        let fw_row = view! {
+            <div class="u-row" class:hot=needed>
+                <i class="ic fa-solid fa-microchip"></i>
+                <div>
+                    <div class="n">{tr("D200-Firmware")}</div>
+                    <div class="v">
+                        {match (fw_known, needed) {
+                            (true, true) => view! { {dev_ver} " → " <b>{fw_new}</b> }.into_any(),
+                            (true, false) => dev_ver.into_any(),
+                            (false, true) => view! { {tr("Neu:")} " " <b>{fw_new}</b> }.into_any(),
+                            (false, false) => tr("Das Gerät meldet keine Version").into_any(),
+                        }}
+                        {(!needed && has_studio).then(|| fw_button(tr("Über Ulanzi Studio prüfen"), "lnk"))}
+                    </div>
+                </div>
+                {if needed {
+                    fw_button(tr("Aktualisieren"), "").into_any()
+                } else if fw_known {
+                    ok("Firmware").into_any()
+                } else {
+                    ().into_any()
+                }}
+                <div class="u-sub" class:hidden=move || !(needed || arm_fw.get())>
+                    {tr("Ulanzi Studio spielt die Firmware auf. Deck Studio gibt das D200 solange frei. Ziehe das Gerät dabei nicht ab.")}
+                </div>
+            </div>
+        };
+
+        let experimental = app["experimental"].as_bool().unwrap_or(false);
+        let backup = s(app, "backup").to_string();
+        let title = match v["count"].as_u64().unwrap_or(0) {
+            0 if err.is_empty() && !switch => tr("Alles aktuell").to_string(),
+            0 => "Updates".to_string(),
+            1 => tr("1 Update").to_string(),
+            n => trf!("{} Updates", n),
+        };
+        view! {
+            <div class="u-hd">
+                <div class="grow">
+                    <div class="nm">{title}</div>
+                    <div class="au">
+                        {if checking { tr("Prüfe …").to_string() } else { trf!("Zuletzt geprüft: {}", date_time(checked)) }}
+                    </div>
+                </div>
+                <button disabled=checking title=tr("Prüft auch von selbst alle 6 Stunden") on:click=check_now>
+                    <i class="fa-solid fa-arrows-rotate" class:spin=checking></i>
+                    {tr("Jetzt prüfen")}
+                </button>
+                <button class="icon" aria-label=tr("Schließen") on:click=move |_| close()><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            {(!err.is_empty()).then(|| view! { <div class="u-err warn">{tr("Nicht alles erreichbar: ")} {err.clone()}</div> })}
+            <div class="u-list">{app_row} {plugin_row} {studio_row} {fw_row}</div>
+            <div class="u-set">
+                <div class="s">
+                    <span>{tr("Plugins automatisch aktualisieren")}</span>
+                    <Switch
+                        on=Signal::derive(move || st.cfg.with(|c| c["auto_update_plugins"] != false))
+                        disabled=Signal::derive(|| false)
+                        title=tr("Plugins automatisch aktualisieren")
+                        toggle=move |on: bool| st.edit(|c| c["auto_update_plugins"] = json!(on))
+                    />
+                </div>
+                <div class="s">
+                    <span>
+                        {tr("Experimentelle Versionen")}
+                        <small>{tr("neue Funktionen früher, mit möglichen Fehlern")}</small>
                     </span>
+                    <Switch
+                        on=Signal::derive(move || experimental)
+                        disabled=Signal::derive(move || switching.get())
+                        title=tr("Experimentelle Versionen")
+                        toggle=set_channel
+                    />
+                </div>
+            </div>
+            {(!backup.is_empty()).then(|| view! {
+                <div class="u-ft">
+                    <span>{tr("Läuft etwas nicht?")}</span>
                     <ConfirmButton
                         label=trf!("Zurück zu {}", backup)
                         confirm=tr("Zurück & neu starten?")
-                        icon="clock-rotate-left"
-                        class=""
+                        class="lnk"
                         armed=arm_back
                         on=move || run("/api/updates/app/rollback")
                     />
                 </div>
-            }
-        });
-        // ---- plugins
-        let n_plugins = plugins.len();
-        let plugin_rows = if plugins.is_empty() {
-            view! { <div class="note ok2">{tr("Alle installierten Plugins sind auf dem Stand des Marketplace.")}</div> }
-                .into_any()
-        } else {
-            plugins
-                .into_iter()
-                .map(|p| {
-                    let uuid = s(&p, "uuid").to_string();
-                    let u2 = uuid.clone();
-                    let busy = RwSignal::new(false);
-                    view! {
-                        <div class="row2">
-                            {(!s(&p, "icon").is_empty()).then(|| view! { <img src=s(&p, "icon").to_string() referrerpolicy="no-referrer" /> })}
-                            <div style="flex:1">
-                                <div style="color:#fff">{s(&p, "name").to_string()}</div>
-                                <div class="v">
-                                    {[s(&p, "installed"), "?"].into_iter().find(|x| !x.is_empty()).unwrap_or("?").to_string()}
-                                    " → "
-                                    <b>{s(&p, "available").to_string()}</b>
-                                    {p["builtin"].as_bool().unwrap_or(false).then_some(tr(" · ersetzt die Ulanzi-Studio-Kopie"))}
-                                </div>
-                            </div>
-                            <button class="i" title="Details" on:click=move |_| st.info.set(Some(InfoWhat::Plugin(uuid.clone())))>
-                                <i class="fa-solid fa-info"></i>
-                            </button>
-                            <button
-                                disabled=move || busy.get()
-                                on:click=move |_| {
-                                    busy.set(true);
-                                    update_plugins(json!([u2.clone()]));
-                                }
-                            >
-                                {move || if busy.get() { view! { <i class="fa-solid fa-circle-notch spin"></i> {tr(" Lädt")} }.into_any() } else { tr("Aktualisieren").into_any() }}
-                            </button>
-                        </div>
-                    }
-                })
-                .collect_view()
-                .into_any()
-        };
-        let auto = v["auto_plugins"].as_bool().unwrap_or(false);
-        // ---- Ulanzi Studio
-        let dl_state = s(dl, "state").to_string();
-        let studio_sec = if !st_avail.is_empty() {
-            let title = de_ent(if s(studio, "title").is_empty() { "" } else { s(studio, "title") });
-            let head = format!(
-                "{}{}",
-                if title.is_empty() { format!("Version {st_avail}") } else { title },
-                studio["size"].as_f64().map(|b| format!(" · {}", mb(b))).unwrap_or_default()
-            );
-            let notes = de_ent(s(studio, "notes"));
-            let label = match dl_state.as_str() {
-                "loading" => tr("Lädt …"),
-                "started" => tr("Installer erneut starten"),
-                _ => tr("Herunterladen & installieren"),
-            };
-            let loading = dl_state == "loading";
-            let progress = (!dl.is_null()).then(|| {
-                let (done, total) = (dl["done"].as_f64().unwrap_or(0.0), dl["total"].as_f64().unwrap_or(0.0));
-                let line = match dl_state.as_str() {
-                    "loading" => {
-                        format!("{}{}", mb(done), if total > 0.0 { format!(" / {}", mb(total)) } else { String::new() })
-                            .into_any()
-                    }
-                    "error" => view! { <span class="warn">{s(dl, "error").to_string()}</span> }.into_any(),
-                    _ => tr("Installer gestartet – bitte dort bestätigen.").into_any(),
-                };
-                view! {
-                    <div class="bar2"><i style=pct(done, total)></i></div>
-                    <div class="note" style="margin-top:4px">{line}</div>
-                }
-            });
-            view! {
-                <div class="note">{head}</div>
-                {(!notes.is_empty()).then(|| view! { <div class="notes txt note">{notes}</div> })}
-                <div style="display:flex;gap:8px;align-items:center">
-                    <span class="note" style="flex:1">
-                        {tr("Lädt den offiziellen Installer von cdn.ulanzistudio.com, prüft die MD5-Summe und startet ihn. Neue Versionen bringen auch neue D200-Firmware und Plugins mit.")}
-                    </span>
-                    <ConfirmButton
-                        label=label
-                        confirm=tr("Herunterladen & starten?")
-                        class="primary"
-                        disabled=Signal::derive(move || loading)
-                        armed=arm_studio
-                        on=move || run("/api/updates/studio")
-                    />
-                </div>
-                {progress}
-            }
-                .into_any()
-        } else {
-            view! {
-                <div class="note" class:ok2=!st_inst.is_empty()>
-                    {if st_inst.is_empty() {
-                        tr("Ulanzi Studio ist nicht installiert – es wird nur für Firmware-Updates gebraucht.").to_string()
-                    } else {
-                        trf!("Ulanzi Studio {} ist die neueste Version.", st_inst)
-                    }}
-                </div>
-            }
-            .into_any()
-        };
-        let needed = fw["needed"].as_bool().unwrap_or(false);
-        let has_studio = !st_inst.is_empty();
-        let bund_txt = format!(
-            "({} / {})",
-            [s(bund, "app"), "?"].into_iter().find(|x| !x.is_empty()).unwrap_or("?"),
-            [s(bund, "system"), "?"].into_iter().find(|x| !x.is_empty()).unwrap_or("?")
-        );
-        let err = s(&v, "error").to_string();
-        view! {
-            <div class="hd">
-                <div style="width:72px;height:72px;display:flex;align-items:center;justify-content:center;border:1px solid var(--line);font-size:26px">
-                    <i class="fa-solid fa-rotate" class:spin=checking></i>
-                </div>
-                <div style="flex:1">
-                    <div class="nm">"UPDATES"</div>
-                    <div class="au">
-                        {if checking { tr("Prüfe …").to_string() } else { trf!("Zuletzt geprüft: {}", date_time(checked)) }}
-                        {tr(" · automatisch alle 6 Stunden")}
-                    </div>
-                </div>
-                <button disabled=checking on:click=check_now>
-                    <i class="fa-solid fa-arrows-rotate"></i>
-                    "\u{a0}" {tr("Jetzt prüfen")}
-                </button>
-                <button class="icon" aria-label=tr("Schließen") on:click=move |_| close()><i class="fa-solid fa-xmark"></i></button>
-            </div>
-            {(!err.is_empty()).then(|| view! {
-                <div class="sec" style="padding-top:12px"><div class="note warn">{tr("Nicht alles erreichbar: ")} {err}</div></div>
             })}
-            {facts}
-            <div class="sec">
-                <h4><span class="t">"Deck Studio"</span></h4>
-                {app_sec}
-                {job}
-                {rollback}
-                {channel}
-            </div>
-            <div class="sec">
-                <h4><span class="t">"Plugins"</span></h4>
-                {plugin_rows}
-                <div style="display:flex;align-items:center;gap:10px;margin-top:8px">
-                    <label style="margin:0;flex:1">
-                        <input
-                            type="checkbox"
-                            prop:checked=auto
-                            on:change=move |e| {
-                                let on = event_target_checked(&e);
-                                st.edit(|c| c["auto_update_plugins"] = json!(on));
-                            }
-                        />
-                        " "
-                        <span>{tr("Plugin-Updates automatisch installieren")}</span>
-                    </label>
-                    {(n_plugins > 1).then(|| view! {
-                        <button class="primary" on:click=move |_| update_plugins(Value::Null)>{tr("Alle aktualisieren")}</button>
-                    })}
-                </div>
-            </div>
-            <div class="sec">
-                <h4><span class="t">"Ulanzi Studio"</span></h4>
-                {studio_sec}
-            </div>
-            <div class="sec">
-                <h4><span class="t">{tr("D200-Firmware")}</span></h4>
-                <div class="note">
-                    {needed.then(|| view! { <span class="new">{tr("Für dein D200 gibt es neuere Firmware.")}</span> " " })}
-                    {tr("Die Firmware spielt Ulanzi Studio selbst auf. Es bringt sie mit ")}
-                    {bund_txt}
-                    {tr(", prüft beim Verbinden die Version des Geräts und aktualisiert sie bei Bedarf. Deck Studio gibt das D200 frei, solange Ulanzi Studio läuft, und übernimmt es danach wieder. Ziehe das Gerät während des Updates nicht ab.")}
-                </div>
-                <div style="display:flex;justify-content:flex-end;margin-top:8px">
-                    <ConfirmButton
-                        label=tr("Firmware über Ulanzi Studio prüfen")
-                        confirm=tr("Ulanzi Studio starten? Gibt das D200 frei")
-                        icon="microchip"
-                        class=""
-                        disabled=Signal::derive(move || !has_studio)
-                        armed=arm_fw
-                        on=move || {
-                            spawn_local(async move {
-                                match api::post("/api/updates/firmware", &json!({})).await {
-                                    Ok(r) if r["error"].is_string() => st.toast(s(&r, "error"), true, None),
-                                    Err(e) => st.toast(&e, true, None),
-                                    Ok(_) => st.log(tr("Ulanzi Studio gestartet (Firmware-Prüfung)"), false, true, None),
-                                }
-                            });
-                        }
-                    />
-                </div>
-            </div>
         }
-            .into_any()
+        .into_any()
     };
     view! {
         <Modal class="info upd" on_close=close>
