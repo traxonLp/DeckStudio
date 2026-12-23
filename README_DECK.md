@@ -73,6 +73,11 @@ Tastenkombination (`Win+Shift+S`, `Ctrl+F2`, `Alt+NumPad 1`), Medien, Programm/D
 (mit Argumenten), Website, Text tippen (inkl. Emoji), Befehl, Ordner/zurück, Seite vor/zurück,
 Seitenanzeige, Profil wechseln, Helligkeit, kleines Fenster, plus alle Aktionen installierter Ulanzi-Plugins.
 
+**Mehrfachaktion:** mehrere Aktionen auf einer Taste, von oben nach unten ausgeführt. **Pause** wartet bis zu 60 s, etwa
+bis ein Programm offen ist; dazu kommt der einstellbare Abstand zwischen den Schritten. Ein zweiter Druck auf die Taste
+stoppt den Ablauf. Schlägt ein Schritt fehl, laufen die übrigen weiter, der Editor zeigt die Meldung am Schritt.
+Plugin-Aktionen können noch keine Schritte sein.
+
 **Eigene Anzeige** (kleines Fenster, Anzeige „Eigene Anzeige“): Deck Studio zeichnet die breite Taste selbst, aus einem
 SVG-Design mit Platzhaltern für Uhrzeit, Einstellungen und Werte aus Datenquellen (JSON oder Text aus dem Netz oder aus
 einer Datei, Auslastung des PCs, laufende Musik oder Videos, Spielzeit des laufenden Spiels). Mit einem zweiten Design

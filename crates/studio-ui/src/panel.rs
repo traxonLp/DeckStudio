@@ -176,28 +176,33 @@ fn action_summary(st: Store, v: &Value) -> String {
             None => tr("Plugin fehlt").into(),
         };
     }
-    if t == "folder" {
-        let pg = s(a, "page");
-        return st.cfg.with_untracked(|c| {
-            if c["pages"].get(pg).is_some() {
-                trf!("Ordner öffnen › {}", model::folder_name(c, pg, false))
-            } else {
-                tr("Ordner öffnen").into()
-            }
-        });
-    }
+    let (name, det) = action_parts(st, a);
+    if det.is_empty() { name } else { format!("{name} › {det}") }
+}
+
+/// Name of a built-in action and what it is set to.
+pub fn action_parts(st: Store, a: &Value) -> (String, String) {
+    let t = s(a, "type");
     let ut = model::ui_type(a);
-    let name = model::ACTIONS.iter().find(|(id, _)| *id == ut).map_or(t, |(_, n)| tr(n));
-    let det = [s(a, "keys"), s(a, "url"), s(a, "path").rsplit(['\\', '/']).next().unwrap_or(""), s(a, "command")]
-        .into_iter()
-        .find(|x| !x.is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            let p = s(a, "profile");
-            (!p.is_empty()).then(|| st.cfg.with_untracked(|c| s(&c["profiles"][p], "name").to_string()))
-        })
-        .unwrap_or_default();
-    if det.is_empty() { name.to_string() } else { format!("{name} › {det}") }
+    let name = model::ACTIONS.iter().find(|(id, _)| *id == ut).map_or(t, |(_, n)| tr(n)).to_string();
+    let det = match t {
+        "multi" => match model::steps(a).iter().filter(|x| s(x, "type") != "wait").count() {
+            1 => tr("1 Schritt").to_string(),
+            n => trf!("{} Schritte", n),
+        },
+        "folder" => st.cfg.with(|c| {
+            let pg = s(a, "page");
+            if c["pages"].get(pg).is_some() { model::folder_name(c, pg, false) } else { String::new() }
+        }),
+        "profile" => st.cfg.with(|c| s(&c["profiles"][s(a, "profile")], "name").to_string()),
+        "brightness" => {
+            let v = a["value"].as_i64().unwrap_or(10);
+            if a["mode"] == "set" { trf!("auf {} %", v) } else { format!("{v:+} %") }
+        }
+        "open" => s(a, "path").rsplit(['\\', '/']).next().unwrap_or("").to_string(),
+        _ => model::needed_field(t).map_or(String::new(), |f| s(a, f).replace('\n', " ")),
+    };
+    (name, det)
 }
 
 #[component]
@@ -309,6 +314,7 @@ fn KeyPane() -> impl IntoView {
                     k.as_object_mut().map(|o| o.remove("action"));
                 }
                 "media" => k["action"] = json!({"type": "hotkey", "keys": "Play_Pause"}),
+                "multi" => k["action"] = model::new_multi(k["action"].take()),
                 "smallwindow" => k["action"] = json!({"type": "smallwindow", "mode": 1}),
                 // the wide key shows an own display as its small window
                 "face" if key == WIDE => k["action"] = json!({"type": "smallwindow", "mode": 3}),
@@ -322,6 +328,16 @@ fn KeyPane() -> impl IntoView {
             }
         });
     });
+    let is_multi = Memo::new(move |_| s(&v.get()["action"], "type") == "multi");
+    let running = move || {
+        let id = (st.page.get(), st.key.get());
+        is_multi.get() && st.multi.with(|m| m.get(&id).is_some_and(|r| r.running))
+    };
+    let nothing_to_test = move || {
+        let v = v.get();
+        let a = &v["action"];
+        s(a, "type").is_empty() || (is_multi.get() && model::steps(a).is_empty())
+    };
     view! {
         <div class="pane" id="paneKey">
             <div class="khead">
@@ -412,15 +428,27 @@ fn KeyPane() -> impl IntoView {
             <div class="grp">{tr("Aktion")}</div>
             <ActionPicker v=v on_pick=pick />
             <ActionFields v=v />
+            // outside ActionFields, which is built anew on every change of the key
+            {move || is_multi.get().then(|| view! { <crate::steps::Steps v=v /> })}
             <div class="row">
                 <button
-                    disabled=move || s(&v.get()["action"], "type").is_empty()
+                    disabled=nothing_to_test
                     on:click=move |_| {
-                        api::post_bg("/api/press", json!({"key": st.key.get_untracked()}));
+                        let key = st.key.get_untracked();
+                        spawn_local(async move {
+                            st.save_pending().await;
+                            api::post_bg("/api/press", json!({"key": key}));
+                        });
                         st.flash.update(|f| *f = (st.key.get_untracked(), f.1 + 1));
                     }
                 >
-                    <i class="fa-solid fa-play"></i> {tr("Testen")}
+                    {move || {
+                        if running() {
+                            view! { <i class="fa-solid fa-stop"></i> {tr("Stoppen")} }.into_any()
+                        } else {
+                            view! { <i class="fa-solid fa-play"></i> {tr("Testen")} }.into_any()
+                        }
+                    }}
                 </button>
                 <ConfirmButton
                     label=tr("Taste leeren")
@@ -440,7 +468,6 @@ fn KeyPane() -> impl IntoView {
     }
 }
 
-/// Fields of the selected action type.
 /// Icon of an action in the picker: Font Awesome or a plugin's image.
 #[derive(Clone, PartialEq)]
 enum Ic {
@@ -483,9 +510,16 @@ struct Choice {
 
 /// The action of a key: a card showing the current one, opening into search, sources and a tile grid.
 #[component]
-fn ActionPicker(v: Memo<Value>, on_pick: Callback<String>) -> impl IntoView {
+pub fn ActionPicker(
+    v: Memo<Value>,
+    on_pick: Callback<String>,
+    /// Pick a new step of a multi action: no card, the parent opens the list with this signal.
+    #[prop(optional)]
+    add: Option<RwSignal<bool>>,
+) -> impl IntoView {
     let st = use_store();
-    let open = RwSignal::new(false);
+    let adding = add.is_some();
+    let open = add.unwrap_or_else(|| RwSignal::new(false));
     let query = RwSignal::new(String::new());
     // None: everything, Some(""): built in, Some(uuid): one plugin
     let src = RwSignal::new(None::<String>);
@@ -528,7 +562,7 @@ fn ActionPicker(v: Memo<Value>, on_pick: Callback<String>) -> impl IntoView {
     };
     let close_pick = move |id: String| {
         open.set(false);
-        if id != sel() {
+        if adding || id != sel() {
             on_pick.run(id);
         }
     };
@@ -541,6 +575,7 @@ fn ActionPicker(v: Memo<Value>, on_pick: Callback<String>) -> impl IntoView {
         let mut out = Vec::new();
         let builtin: Vec<Choice> = model::ACTIONS
             .iter()
+            .filter(|(id, _)| !adding || model::is_step(id))
             .map(|(id, n)| Choice {
                 id: id.to_string(),
                 name: if id.is_empty() { tr("Keine").to_string() } else { tr(n).to_string() },
@@ -550,6 +585,9 @@ fn ActionPicker(v: Memo<Value>, on_pick: Callback<String>) -> impl IntoView {
             .filter(|c| hit(c, tr("Eingebaut")))
             .collect();
         out.push((String::new(), tr("Eingebaut").to_string(), Ic::Fa("cube"), false, builtin));
+        if adding {
+            return out;
+        }
         st.plugins.with(|p| {
             for pl in p["plugins"].as_array().into_iter().flatten() {
                 let folder = s(pl, "folder");
@@ -588,15 +626,15 @@ fn ActionPicker(v: Memo<Value>, on_pick: Callback<String>) -> impl IntoView {
         }
     };
     view! {
-        <div class="apick" class:open=move || open.get()>
-            <button class="acur" aria-expanded=move || open.get().to_string() on:click=move |_| open.update(|o| *o = !*o)>
+        <div class="apick" class:adding=adding class:open=move || open.get()>
+            {(!adding).then(|| view! { <button class="acur" aria-expanded=move || open.get().to_string() on:click=move |_| open.update(|o| *o = !*o)>
                 <span class="aic">{move || ic_view(cur().0)}</span>
                 <span class="atx">
                     <small>{tr("Aktion")} " · " {move || cur().2}</small>
                     <b>{move || cur().1}</b>
                 </span>
                 <i class="fa-solid fa-chevron-down car"></i>
-            </button>
+            </button> })}
             <Show when=move || open.get()>
                 <div class="apop">
                     <div class="aq">
@@ -623,7 +661,7 @@ fn ActionPicker(v: Memo<Value>, on_pick: Callback<String>) -> impl IntoView {
                             }
                         />
                     </div>
-                    <div class="achips">
+                    {(!adding).then(|| view! { <div class="achips">
                         {move || {
                             let secs = sections();
                             let all = secs.iter().map(|x| x.4.len()).sum();
@@ -631,11 +669,11 @@ fn ActionPicker(v: Memo<Value>, on_pick: Callback<String>) -> impl IntoView {
                             v.extend(secs.into_iter().map(|(k, t, ic, _, c)| chip(Some(k), t, ic, c.len())));
                             v.collect_view()
                         }}
-                    </div>
+                    </div> })}
                     <div class="abody">
                         {move || {
                             let f = src.get();
-                            let cur_id = sel();
+                            let cur_id = if adding { "-".to_string() } else { sel() };
                             let secs: Vec<_> = sections()
                                 .into_iter()
                                 .filter(|x| f.as_ref().is_none_or(|k| *k == x.0) && !x.4.is_empty())
@@ -689,11 +727,22 @@ fn ActionPicker(v: Memo<Value>, on_pick: Callback<String>) -> impl IntoView {
     }
 }
 
+/// Fields of the selected action type. With `step` those of a step of the key's multi action, `v` is then
+/// `{"action": <step>}`.
 #[component]
-fn ActionFields(v: Memo<Value>) -> impl IntoView {
+pub fn ActionFields(v: Memo<Value>, #[prop(optional)] step: Option<usize>) -> impl IntoView {
     let st = use_store();
-    let set = move |f: &'static str, val: Value| edit_key(st, |k| k["action"][f] = val);
-    let own_display = Memo::new(move |_| model::is_face(&v.get()["action"], &st.key.get()));
+    let set = move |f: &'static str, val: Value| {
+        edit_key(st, |k| match step {
+            None => k["action"][f] = val,
+            Some(i) => {
+                if let Some(a) = k.pointer_mut(&format!("/action/actions/{i}")) {
+                    a[f] = val;
+                }
+            }
+        })
+    };
+    let own_display = Memo::new(move |_| step.is_none() && model::is_face(&v.get()["action"], &st.key.get()));
     let text_field = move |label: &'static str, f: &'static str, ph: &'static str| {
         view! {
             <label>
@@ -817,11 +866,13 @@ fn ActionFields(v: Memo<Value>) -> impl IntoView {
                                 if val.is_empty() {
                                     let pid = st.profile.get_untracked();
                                     st.cfg.update(|c| val = model::new_page(c, &pid, true));
-                                    edit_key(st, |k| {
-                                        if s(k, "text").is_empty() {
-                                            k["text"] = json!(tr("Ordner"));
-                                        }
-                                    });
+                                    if step.is_none() {
+                                        edit_key(st, |k| {
+                                            if s(k, "text").is_empty() {
+                                                k["text"] = json!(tr("Ordner"));
+                                            }
+                                        });
+                                    }
                                 }
                                 set("page", json!(val));
                             }

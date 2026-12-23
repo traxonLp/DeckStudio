@@ -2,6 +2,7 @@
 //! live state from deckd (WebSocket /api/live?since=…).
 
 use i18n::{tr, trf};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -72,6 +73,18 @@ pub struct Toast {
     pub err: bool,
 }
 
+/// How far a multi action is, from the "multi" events of deckd.
+#[derive(Clone, PartialEq, Default)]
+pub struct MultiRun {
+    pub running: bool,
+    pub step: Option<usize>,
+    /// steps before this one are done
+    pub done: usize,
+    pub errors: HashMap<usize, String>,
+    /// the steps were changed meanwhile, the numbers no longer fit
+    pub stale: bool,
+}
+
 #[derive(Clone, Copy)]
 pub struct Store {
     pub cfg: RwSignal<Value>,
@@ -90,6 +103,8 @@ pub struct Store {
     pub pressed: RwSignal<Vec<String>>,
     pub flash: RwSignal<(String, u32)>,
     pub toasts: RwSignal<Vec<Toast>>,
+    /// multi actions that run or ran last: (page, key)
+    pub multi: RwSignal<HashMap<(String, String), MultiRun>>,
     /// bumped on every page sent to the device (scan animation)
     pub sent: RwSignal<u32>,
     pub over: RwSignal<Over>,
@@ -143,6 +158,7 @@ impl Store {
             pressed: RwSignal::new(Vec::new()),
             flash: RwSignal::new((String::new(), 0)),
             toasts: RwSignal::new(Vec::new()),
+            multi: RwSignal::new(HashMap::new()),
             sent: RwSignal::new(0),
             over: RwSignal::new(Over::None),
             fly_top: RwSignal::new(0.0),
@@ -196,6 +212,13 @@ impl Store {
     pub async fn save_now(&self) {
         self.save_gen.update_value(|g| *g += 1); // cancels a pending save_soon
         self.send().await;
+    }
+
+    /// Save what `save_soon` still holds back, so that deckd runs what is on the screen.
+    pub async fn save_pending(&self) {
+        if self.dirty.get_value() {
+            self.save_now().await;
+        }
     }
 
     /// Saves go out one after another with the revision they are based on; if another window changed the
@@ -391,6 +414,24 @@ impl Store {
                 let t = s(e, "text");
                 self.log(t, false, e["toast"].as_bool().unwrap_or(false), None);
             }
+            "multi" => self.multi.update(|m| {
+                let r = m.entry((s(e, "page").into(), s(e, "key").into())).or_default();
+                if e["end"].as_bool().unwrap_or(false) {
+                    if r.stale || e["stopped"].as_bool().unwrap_or(false) {
+                        *r = MultiRun::default();
+                    } else {
+                        (r.running, r.step, r.done) = (false, None, usize::MAX);
+                    }
+                } else if let Some(i) = e["step"].as_u64().map(|i| i as usize) {
+                    if !r.running {
+                        *r = MultiRun { running: true, ..Default::default() };
+                    }
+                    (r.step, r.done) = (Some(i), i);
+                    if let Some(t) = e["error"].as_str() {
+                        r.errors.insert(i, t.to_string());
+                    }
+                }
+            }),
             "plugin_key" => self.bust.update(|b| *b += 1),
             "face" => self.face_tick.update(|n| *n = n.wrapping_add(1)),
             // changed in another window (or this one): show this page in the new language
@@ -440,6 +481,7 @@ impl Store {
             down: false,
             serial: s(s0, "serial").into(),
         };
+        let first = was.is_none();
         if was.is_some_and(|w| w != c.connected) {
             let t = if c.connected { trf!("D200 verbunden · {}", c.serial) } else { tr("D200 getrennt").into() };
             st.toast(&t, !c.connected, None);
@@ -449,7 +491,10 @@ impl Store {
             st.conn.set(c);
         }
         for e in s0["events"].as_array().into_iter().flatten() {
-            st.on_event(e);
+            // events from before this window was opened: runs that are over
+            if !(first && s(e, "kind") == "multi") {
+                st.on_event(e);
+            }
         }
     }
 
@@ -466,6 +511,7 @@ impl Store {
                         }
                     }
                 }
+                st.multi.update(HashMap::clear);
                 st.conn.update(|c| {
                     c.connected = false;
                     c.down = true;

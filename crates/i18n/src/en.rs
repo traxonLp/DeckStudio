@@ -1,6 +1,27 @@
 //! English for every German text (the key). Kept in order of the crates and files.
 
 pub static EN: &[(&str, &str)] = &[
+    ("Mehrfachaktion", "Multi action"),
+    ("1 Schritt", "1 step"),
+    ("{} Schritte", "{} steps"),
+    ("auf {} %", "to {} %"),
+    ("Stoppen", "Stop"),
+    ("Schritte", "Steps"),
+    ("Schritt", "Step"),
+    ("Pause", "Pause"),
+    ("Pause in Sekunden", "Pause in seconds"),
+    ("Noch nicht ausgefüllt", "Not filled in yet"),
+    ("Schritt verschieben, mit Pfeil hoch oder runter", "Move step, with arrow up or down"),
+    ("Ziehen, oder mit den Pfeiltasten verschieben", "Drag, or move with the arrow keys"),
+    ("Duplizieren", "Duplicate"),
+    ("Schritt duplizieren", "Duplicate step"),
+    ("Schritt löschen", "Delete step"),
+    ("Noch keine Schritte", "No steps yet"),
+    (
+        "Ein Tastendruck führt sie von oben nach unten aus, ein zweiter stoppt sie.",
+        "Pressing the key runs them from top to bottom, pressing it again stops them.",
+    ),
+    ("Abstand zwischen Schritten", "Delay between steps"),
     ("Updates · {} offen", "Updates · {} pending"),
     ("Profil-Datei übernommen ({})", "Profile file imported ({})"),
     ("Profil „{}“ importiert", "Profile “{}” imported"),

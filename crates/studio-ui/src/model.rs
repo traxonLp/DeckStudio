@@ -87,8 +87,7 @@ pub fn page_label(cfg: &Value, id: &str, depth: u8, no_name: bool) -> String {
         for (pid, p) in pages {
             if let Some(ks) = p["keys"].as_object() {
                 for (kk, k) in ks {
-                    let a = &k["action"];
-                    if s(a, "type") == "folder" && s(a, "page") == id && pid != id {
+                    if pid != id && opened_folders(&k["action"]).contains(&id) {
                         let t = s(k, "text").replace('\n', " ").trim().to_string();
                         if !t.is_empty() {
                             return trf!("Ordner {}", t);
@@ -103,6 +102,50 @@ pub fn page_label(cfg: &Value, id: &str, depth: u8, no_name: bool) -> String {
         }
     }
     tr("Ordner").into()
+}
+
+/// Folder pages an action opens: its own, or those of the steps of a multi action.
+fn opened_folders(a: &Value) -> Vec<&str> {
+    match s(a, "type") {
+        "folder" => vec![s(a, "page")],
+        "multi" => steps(a).iter().flat_map(opened_folders).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The steps of a multi action.
+pub fn steps(a: &Value) -> &[Value] {
+    a["actions"].as_array().map_or(&[], Vec::as_slice)
+}
+
+/// Can this action be a step of a multi action? (Plugins and what a key shows can not.)
+pub fn is_step(t: &str) -> bool {
+    !matches!(t, "" | "multi" | "plugin" | "face" | "smallwindow" | "page.indicator")
+}
+
+/// A new multi action; the action the key had before becomes its first step.
+pub fn new_multi(old: Value) -> Value {
+    let steps = if is_step(s(&old, "type")) { vec![old] } else { Vec::new() };
+    json!({"type": "multi", "delay": 0.1, "actions": steps})
+}
+
+/// Field a step needs to do anything (None: it has no such field).
+pub fn needed_field(t: &str) -> Option<&'static str> {
+    Some(match t {
+        "hotkey" => "keys",
+        "open" => "path",
+        "website" => "url",
+        "text" => "text",
+        "command" => "command",
+        "folder" => "page",
+        "profile" => "profile",
+        _ => return None,
+    })
+}
+
+/// Seconds typed by hand, with point or comma (0 to 60, the limit in deckd).
+pub fn parse_seconds(t: &str) -> Option<f64> {
+    t.trim().replace(',', ".").parse().ok().filter(|n| (0.0..=60.0).contains(n))
 }
 
 /// Short folder name for the strip and lists.
@@ -122,13 +165,10 @@ fn sub_folders(cfg: &Value, id: &str, profile: &str) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(ks) = cfg["pages"][id]["keys"].as_object() {
         for k in ks.values() {
-            let a = &k["action"];
-            let target = s(a, "page");
-            if s(a, "type") == "folder"
-                && target != id
-                && cfg["pages"].get(target).is_some_and(|p| s(p, "profile") == profile)
-            {
-                out.push(target.to_string());
+            for target in opened_folders(&k["action"]) {
+                if target != id && cfg["pages"].get(target).is_some_and(|p| s(p, "profile") == profile) {
+                    out.push(target.to_string());
+                }
             }
         }
     }
@@ -187,7 +227,7 @@ pub const SMALL: [(i64, &str); 4] =
     [(0, "Statistik (CPU/RAM)"), (1, "Uhr"), (2, "Hintergrundbild"), (3, "Eigene Anzeige")];
 
 /// Labels are German keys: show them with `tr`.
-pub const ACTIONS: [(&str, &str); 16] = [
+pub const ACTIONS: [(&str, &str); 17] = [
     ("", "– keine –"),
     ("hotkey", "Tastenkombination"),
     ("media", "Medien"),
@@ -195,6 +235,7 @@ pub const ACTIONS: [(&str, &str); 16] = [
     ("website", "Website"),
     ("text", "Text tippen"),
     ("command", "Befehl ausführen"),
+    ("multi", "Mehrfachaktion"),
     ("folder", "Ordner öffnen"),
     ("page.back", "Ordner: zurück"),
     ("page.next", "Nächste Seite"),
@@ -214,6 +255,8 @@ pub fn action_icon(t: &str) -> Option<&'static str> {
         "website" => "globe",
         "text" => "i-cursor",
         "command" => "terminal",
+        "multi" => "list-ol",
+        "wait" => "hourglass-half",
         "folder" => "folder",
         "page.back" => "arrow-left",
         "page.next" => "chevron-right",
@@ -319,6 +362,27 @@ mod tests {
         assert_eq!(page_label(&c, "h", 0, false), "Ordner");
         assert_eq!(folder_name(&c, "f", false), "Spiele");
         assert_eq!(folder_name(&c, "g", false), "Taste 4_0");
+    }
+
+    #[test]
+    fn multi_actions() {
+        let key = json!({"type": "hotkey", "keys": "F2"});
+        assert_eq!(steps(&new_multi(key.clone())), [key]);
+        assert!(steps(&new_multi(json!({"type": "plugin"}))).is_empty());
+        assert!(steps(&new_multi(Value::Null)).is_empty());
+        assert_eq!((parse_seconds("1,5"), parse_seconds(" 60 ")), (Some(1.5), Some(60.0)));
+        assert_eq!(
+            (parse_seconds("61"), parse_seconds("-1"), parse_seconds("x"), parse_seconds("NaN")),
+            (None, None, None, None)
+        );
+        // a folder opened by a step belongs to that page as well
+        let mut c = cfg();
+        c["pages"]["b"]["keys"]["0_0"] = json!({"text": "Los", "action": {"type": "multi", "actions": [
+            {"type": "wait", "seconds": 1}, {"type": "folder", "page": "h"}
+        ]}});
+        assert_eq!(page_label(&c, "h", 0, false), "Ordner Los");
+        assert_eq!(strip_order(&c, "p").last().unwrap(), &("h".to_string(), 1));
+        assert_eq!(sub_folders(&c, "b", "p"), ["h"]);
     }
 
     #[test]

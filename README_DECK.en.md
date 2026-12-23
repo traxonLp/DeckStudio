@@ -73,6 +73,10 @@ Hotkey (`Win+Shift+S`, `Ctrl+F2`, `Alt+NumPad 1`), media, open program/file/.url
 (with arguments), website, type text (including emoji), command, folder/back, next/previous page,
 page indicator, switch profile, brightness, small window, plus all actions of installed Ulanzi plugins.
 
+**Multi action:** several actions on one key, run from top to bottom. **Pause** waits up to 60 s, for example until a
+program is open; the delay between all steps can be set as well. Pressing the key again stops the run. If a step fails,
+the others still run and the editor shows the message at that step. Plugin actions can not be steps yet.
+
 **Own display** (small window, display **Own display**): Deck Studio draws the wide key itself, from an
 SVG design with placeholders for the time, settings and values from data sources (JSON or text from the web or from
 a file, load of the PC, the music or video that is playing, time played in the running game). With a second design,

@@ -14,6 +14,7 @@ mod model;
 mod panel;
 mod rail;
 mod select;
+mod steps;
 mod store;
 mod tour;
 mod uistate;

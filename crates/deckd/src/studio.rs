@@ -86,6 +86,9 @@ struct State {
     alt: BTreeSet<(String, String)>,
 }
 
+/// Multi actions that are running: (page, key) -> set to true to stop it.
+type Runs = HashMap<(String, String), Arc<AtomicBool>>;
+
 type PngCacheKey = (PathBuf, Option<SystemTime>, bool);
 
 pub struct Studio {
@@ -95,6 +98,7 @@ pub struct Studio {
     png_cache: Mutex<HashMap<PngCacheKey, Option<Vec<u8>>>>,
     /// Key images as WebP: SHA-1 of a key's PNG -> what is sent instead (None: the PNG is smaller)
     webp_cache: Mutex<HashMap<[u8; 20], Option<Vec<u8>>>>,
+    runs: Mutex<Runs>,
     pub plugins: OnceLock<Arc<PluginHost>>,
     pub updates: OnceLock<Arc<crate::updates::Updater>>,
     save_gen: AtomicU64,
@@ -125,6 +129,35 @@ fn pages_of(cfg: &Value, profile: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Does this action open folder `page`, itself or as a step of a multi action?
+fn opens_folder(a: &Value, page: &str) -> bool {
+    match sget(a, "type") {
+        "folder" => sget(a, "page") == page,
+        "multi" => a["actions"].as_array().into_iter().flatten().any(|s| opens_folder(s, page)),
+        _ => false,
+    }
+}
+
+/// Longest pause in a multi action, in seconds.
+const MAX_PAUSE: f64 = 60.0;
+
+/// Seconds from the config, a number or a text.
+fn seconds(v: &Value) -> Option<f64> {
+    v.as_f64().or_else(|| v.as_str()?.parse().ok()).filter(|s| s.is_finite())
+}
+
+/// Sleep that ends early once `stop` is set.
+fn pause(secs: f64, stop: &AtomicBool) {
+    let end = Instant::now() + Duration::from_secs_f64(secs.clamp(0.0, MAX_PAUSE));
+    while !stop.load(Ordering::Relaxed) {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        std::thread::sleep(left.min(Duration::from_millis(50)));
+    }
+}
+
 /// The page that opens folder `page` (a normal page before another folder, else the profile's first page).
 /// None for a normal page: it is in the profile's list, nothing is above it.
 fn parent_page(cfg: &Value, profile: &str, page: &str) -> Option<String> {
@@ -134,12 +167,7 @@ fn parent_page(cfg: &Value, profile: &str, page: &str) -> Option<String> {
     }
     iter_actions(cfg)
         .into_iter()
-        .filter(|(from, _, a)| {
-            sget(a, "type") == "folder"
-                && sget(a, "page") == page
-                && from != page
-                && sget(&cfg["pages"][from], "profile") == profile
-        })
+        .filter(|(from, _, a)| opens_folder(a, page) && from != page && sget(&cfg["pages"][from], "profile") == profile)
         .map(|(from, ..)| from)
         .min_by_key(|from| !pages.contains(from))
         .or_else(|| pages.first().cloned())
@@ -252,6 +280,7 @@ impl Studio {
             dev: RwLock::new(None),
             png_cache: Mutex::new(HashMap::new()),
             webp_cache: Mutex::new(HashMap::new()),
+            runs: Mutex::new(HashMap::new()),
             plugins: OnceLock::new(),
             updates: OnceLock::new(),
             save_gen: AtomicU64::new(0),
@@ -1114,6 +1143,10 @@ impl Studio {
             }
             return;
         }
+        if sget(&a, "type") == "multi" {
+            self.press_multi(key, a);
+            return;
+        }
         let s = self.clone();
         let key = key.to_string();
         spawn("action", move || {
@@ -1124,62 +1157,107 @@ impl Studio {
         });
     }
 
-    pub fn run_action(self: &Arc<Self>, a: &Value) {
-        let t = sget(a, "type").to_string();
-        let r: Result<(), String> = (|| {
-            match t.as_str() {
-                "hotkey" => act::hotkey(sget(a, "keys"))?,
-                "open" => act::open_target(sget(a, "path"))?,
-                "website" => act::open_url(sget(a, "url"))?,
-                "text" => act::type_text(sget(a, "text"))?,
-                "command" => act::run_command(sget(a, "command"))?,
-                "page.next" => self.step_page(1),
-                "page.prev" => self.step_page(-1),
-                "page.back" => self.back(),
-                "folder" => self.goto(None, Some(sget(a, "page")), true),
-                "profile" => self.goto(Some(sget(a, "profile")), None, false),
-                "brightness" => {
-                    let v = int(&a["value"]).unwrap_or(10);
-                    let b = {
-                        let mut s = self.st.lock();
-                        let cur = int(&s.cfg["brightness"]).unwrap_or(80);
-                        let b = if a["mode"] == "set" { v } else { cur + v }.clamp(0, 100);
-                        s.cfg["brightness"] = json!(b);
-                        b
-                    };
-                    self.flush();
-                    if let Some(d) = self.dev() {
-                        d.set_brightness(b).map_err(|e| e.to_string())?;
-                    }
-                }
-                "multi" => {
-                    let delay = a["delay"].as_f64().or_else(|| a["delay"].as_str()?.parse().ok()).unwrap_or(0.1);
-                    for sub in a["actions"].as_array().into_iter().flatten() {
-                        self.run_action(sub);
-                        std::thread::sleep(Duration::from_secs_f64(delay.clamp(0.0, 60.0)));
-                    }
-                }
-                // pressing a key with an own display fetches its data now
-                "face" => self.refresh_face(a),
-                "smallwindow" if int(&a["mode"]) == Some(SMALL_OWN_CLOCK) => self.refresh_face(a),
-                "smallwindow" => {
-                    // pressing the small window toggles clock <-> stats (not persisted)
-                    if let Some(d) = self.dev() {
-                        let m = if d.small().mode == SMALL_CLOCK { SMALL_STATS } else { SMALL_CLOCK };
-                        d.set_small_mode(m).map_err(|e| e.to_string())?;
-                    }
-                }
-                _ => {}
+    /// Run the steps of a multi action; pressing the key again while it runs stops it. The UI follows it
+    /// with the "multi" events.
+    fn press_multi(self: &Arc<Self>, key: &str, a: Value) {
+        let id = (self.st.lock().page.clone(), key.to_string());
+        let stop = Arc::new(AtomicBool::new(false));
+        {
+            let mut runs = self.runs.lock();
+            if let Some(running) = runs.get(&id) {
+                running.store(true, Ordering::Relaxed);
+                return;
             }
-            Ok(())
-        })();
-        match r {
-            Ok(()) => self.emit("action", json!({"type": t})),
-            Err(e) => {
-                self.log(&format!("Aktion {t} fehlgeschlagen: {e}"));
-                self.emit("error", json!({"text": format!("{t}: {e}")}));
+            runs.insert(id.clone(), stop.clone());
+        }
+        let s = self.clone();
+        spawn("multi", move || {
+            let (page, key) = &id;
+            s.run_steps(&a, &stop, &|step, error| {
+                s.emit("multi", json!({"page": page, "key": key, "step": step, "error": error}));
+            });
+            s.runs.lock().remove(&id);
+            let stopped = stop.load(Ordering::Relaxed);
+            s.emit("multi", json!({"page": page, "key": key, "end": true, "stopped": stopped}));
+            s.emit("action", json!({"type": "multi"}));
+        });
+    }
+
+    /// The steps of a multi action one after another. A failed step is reported, the others still run.
+    /// `on_step` is called when a step starts and again with the error if it fails.
+    fn run_steps(self: &Arc<Self>, a: &Value, stop: &AtomicBool, on_step: &dyn Fn(usize, Option<&str>)) {
+        let delay = seconds(&a["delay"]).unwrap_or(0.1);
+        let steps = a["actions"].as_array().map_or(&[][..], Vec::as_slice);
+        for (i, step) in steps.iter().enumerate() {
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            on_step(i, None);
+            if let Err(e) = self.exec(step, stop) {
+                self.action_failed(sget(step, "type"), &e);
+                on_step(i, Some(&e));
+            }
+            if i + 1 < steps.len() && sget(step, "type") != "wait" {
+                pause(delay, stop);
             }
         }
+    }
+
+    pub fn run_action(self: &Arc<Self>, a: &Value) {
+        let t = sget(a, "type");
+        match self.exec(a, &AtomicBool::new(false)) {
+            Ok(()) => self.emit("action", json!({"type": t})),
+            Err(e) => self.action_failed(t, &e),
+        }
+    }
+
+    fn action_failed(&self, t: &str, e: &str) {
+        self.log(&format!("Aktion {t} fehlgeschlagen: {e}"));
+        self.emit("error", json!({"text": format!("{t}: {e}")}));
+    }
+
+    fn exec(self: &Arc<Self>, a: &Value, stop: &AtomicBool) -> Result<(), String> {
+        match sget(a, "type") {
+            "hotkey" => act::hotkey(sget(a, "keys"))?,
+            "open" => act::open_target(sget(a, "path"))?,
+            "website" => act::open_url(sget(a, "url"))?,
+            "text" => act::type_text(sget(a, "text"))?,
+            "command" => act::run_command(sget(a, "command"))?,
+            "page.next" => self.step_page(1),
+            "page.prev" => self.step_page(-1),
+            "page.back" => self.back(),
+            "folder" => self.goto(None, Some(sget(a, "page")), true),
+            "profile" => self.goto(Some(sget(a, "profile")), None, false),
+            "brightness" => {
+                let v = int(&a["value"]).unwrap_or(10);
+                let b = {
+                    let mut s = self.st.lock();
+                    let cur = int(&s.cfg["brightness"]).unwrap_or(80);
+                    let b = if a["mode"] == "set" { v } else { cur + v }.clamp(0, 100);
+                    s.cfg["brightness"] = json!(b);
+                    b
+                };
+                self.flush();
+                if let Some(d) = self.dev() {
+                    d.set_brightness(b).map_err(|e| e.to_string())?;
+                }
+            }
+            "multi" => self.run_steps(a, stop, &|_, _| ()),
+            // a pause between the steps of a multi action; older versions skip the unknown type
+            "wait" => pause(seconds(&a["seconds"]).unwrap_or(1.0), stop),
+            // pressing a key with an own display fetches its data now
+            "face" => self.refresh_face(a),
+            "smallwindow" if int(&a["mode"]) == Some(SMALL_OWN_CLOCK) => self.refresh_face(a),
+            "smallwindow" => {
+                // pressing the small window toggles clock <-> stats (not persisted)
+                if let Some(d) = self.dev() {
+                    let m = if d.small().mode == SMALL_CLOCK { SMALL_STATS } else { SMALL_CLOCK };
+                    d.set_small_mode(m).map_err(|e| e.to_string())?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     // ---------- profile auto switch ----------
@@ -1567,6 +1645,50 @@ mod tests {
     }
 
     #[test]
+    fn multi_action_runs_and_stops() {
+        let dir = std::env::temp_dir().join(format!("deckd-multi-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let st = Studio::new(Paths::resolve(Some(dir.clone()))).unwrap();
+        let page = st.st.lock().page.clone();
+        let events =
+            || -> Vec<Value> { st.st.lock().events.iter().filter(|e| e["kind"] == "multi").cloned().collect() };
+        let set = |a: Value| {
+            let mut s = st.st.lock();
+            s.events.clear();
+            s.cfg["pages"][&page]["keys"]["0_0"] = json!({"action": a});
+        };
+        let wait_end = || {
+            let t = Instant::now();
+            while !events().iter().any(|e| e["end"] == true) {
+                assert!(t.elapsed() < Duration::from_secs(5), "no end: {:?}", events());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            events()
+        };
+        // a failed step does not hold up the others
+        set(json!({"type": "multi", "delay": 0, "actions": [
+            {"type": "wait", "seconds": 0},
+            {"type": "hotkey", "keys": "Nope"},
+            {"type": "multi", "actions": [{"type": "wait", "seconds": 0}]},
+            {"type": "wait", "seconds": 0}
+        ]}));
+        st.press("0_0");
+        let e = wait_end();
+        let steps: Vec<_> = e.iter().filter_map(|e| Some((e["step"].as_u64()?, e["error"].is_string()))).collect();
+        assert_eq!(steps, [(0, false), (1, false), (1, true), (2, false), (3, false)]);
+        assert_eq!(e.last().unwrap()["stopped"], false);
+        // the second press stops the first instead of starting another run
+        set(json!({"type": "multi", "actions": [{"type": "wait", "seconds": 30}, {"type": "wait"}]}));
+        st.press("0_0");
+        st.press("0_0");
+        let e = wait_end();
+        assert_eq!(e.last().unwrap()["stopped"], true);
+        assert!(e.iter().all(|e| e["step"] != 1));
+        assert!(st.runs.lock().is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn partial_updates_wait_for_a_new_page() {
         let sent = Instant::now();
         let left = |ms| settle_left(Some(sent), sent + Duration::from_millis(ms));
@@ -1627,10 +1749,11 @@ mod tests {
                 "profiles": {"p": {"name": "P", "pages": ["a", "b"]}},
                 "pages": {
                     "a": {"profile": "p", "keys": {"0_0": open("f")}},
-                    "b": {"profile": "p", "keys": {}},
+                    "b": {"profile": "p", "keys": {"0_0": {"action": {"type": "multi", "actions": [{"type": "folder", "page": "i"}]}}}},
                     "f": {"profile": "p", "keys": {"0_0": open("g")}},
                     "g": {"profile": "p", "keys": {"0_0": open("f")}},
-                    "h": {"profile": "p", "keys": {}}
+                    "h": {"profile": "p", "keys": {}},
+                    "i": {"profile": "p", "keys": {}}
                 }
             });
             (s.profile, s.page) = ("p".into(), "a".into());
@@ -1651,6 +1774,8 @@ mod tests {
         assert_eq!((back(), back()), ("f".into(), "a".into()));
         st.goto(Some("p"), Some("h"), false);
         assert_eq!(back(), "a", "a folder nobody opens: the first page");
+        st.goto(Some("p"), Some("i"), false);
+        assert_eq!(back(), "b", "opened by a step of a multi action");
         // the way back of an earlier visit does not count after a jump
         st.goto(None, Some("f"), true);
         st.goto(Some("p"), Some("b"), false);
