@@ -642,6 +642,16 @@ pub static EN: &[(&str, &str)] = &[
         "Deck Studio is restarting; the page reloads by itself afterwards …",
     ),
     ("Jetzt prüfen", "Check now"),
+    ("Zu Stable wechseln", "Switch to stable"),
+    (
+        "Du nutzt die experimentelle Version {}. Die aktuelle stabile ist {}. Du kannst jetzt zurückwechseln oder auf die nächste stabile Version warten.",
+        "You are using the experimental version {}. The current stable one is {}. You can switch back now or wait for the next stable version.",
+    ),
+    ("Experimentelle Versionen", "Experimental versions"),
+    (
+        "Neue Funktionen früher testen. Diese Versionen können Fehler haben. Aus: nur stabile Versionen.",
+        "Try new features early. These versions can have bugs. Off: stable versions only.",
+    ),
     ("Plugin-Updates", "Plugin updates"),
     ("Unbekannte Taste: {}", "Unknown key: {}"),
     ("Konfiguration ungültig: keine Profile", "Invalid configuration: no profiles"),

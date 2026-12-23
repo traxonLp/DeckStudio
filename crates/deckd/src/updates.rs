@@ -18,7 +18,7 @@ use parking_lot::Mutex;
 use regex::Regex;
 use serde_json::{Value, json};
 
-use crate::selfupdate::SelfUpdater;
+use crate::selfupdate::{SelfUpdater, is_experimental};
 use crate::studio::{Studio, now, spawn};
 use crate::{market, paths, win};
 
@@ -138,6 +138,28 @@ impl Updater {
         });
     }
 
+    /// The update channel from the config (`update_channel`: "stable" or "experimental"). Not chosen yet: the one the
+    /// running version comes from, so a tester who installed an experimental setup by hand stays on it.
+    fn sync_channel(&self) {
+        let Some(s) = self.st.upgrade() else { return };
+        let on = match s.cfg_get(|c| c["update_channel"].clone()).as_str() {
+            Some(c) => c == "experimental",
+            None => is_experimental(crate::VERSION),
+        };
+        self.app.set_experimental(on);
+    }
+
+    /// Look for a Deck Studio release only (the channel was changed).
+    pub fn check_app(&self) -> anyhow::Result<Value> {
+        self.sync_channel();
+        let r = self.app.check();
+        if let Some(s) = self.st.upgrade() {
+            s.emit("updates", json!({"count": self.count()}));
+        }
+        r?;
+        Ok(self.get())
+    }
+
     pub fn check(&self) -> Value {
         {
             let mut s = self.status.lock();
@@ -148,6 +170,7 @@ impl Updater {
         }
         let mut err = Vec::new();
         let mut plugins = Vec::new();
+        self.sync_channel();
         if let Err(e) = self.app.check() {
             err.push(format!("Deck Studio: {e}"));
         }
@@ -239,6 +262,7 @@ impl Updater {
     }
 
     pub fn get(&self) -> Value {
+        self.sync_channel();
         let auto =
             self.st.upgrade().is_none_or(|s| s.cfg_get(|c| c["auto_update_plugins"].clone()).as_bool().unwrap_or(true));
         let mut v = self.status.lock().clone();

@@ -114,6 +114,13 @@ mit Fortschrittsfenster) und startet deckd neu. Die Seite lädt danach von selbs
 - Stürzt die neue Version gleich nach dem Update wiederholt ab, installiert deckd die Vorversion wieder (`updates\pending.json`).
 - **Zurück zu …** im Update-Fenster spielt die gesicherte Vorversion jederzeit wieder ein.
 
+**Update-Kanäle:** Ab Werk kommen nur stabile Versionen. Mit **Experimentelle Versionen** im Update-Fenster
+(`update_channel` in der `config.json`: `stable` oder `experimental`) nimmt Deck Studio die höchste Version aus allen
+Releases, auch Pre-Releases. `2.7.0-experimental.2` ist neuer als `2.7.0-experimental.1`, das fertige `2.7.0` neuer als
+beide. Wer eine experimentelle Version nutzt und zurück auf stabil stellt, kann mit **Zu Stable wechseln** gleich die
+aktuelle stabile Version installieren. Damit das geht, muss eine stabile Version die `config.json` der experimentellen
+lesen können. Ohne eigene Wahl gilt der Kanal, aus dem die installierte Version stammt.
+
 **Neue Version veröffentlichen:** `version` unter `[workspace.package]` in `Cargo.toml` hochzählen, committen, dann
 
 ```powershell
@@ -123,7 +130,9 @@ git push origin main --tags
 
 Die GitHub Action `.github/workflows/release-app.yml` prüft, dass Tag und Version passen, baut und signiert den Installer,
 testet Installation und Deinstallation und legt das Release an (Notizen aus den Commits; im Release auf GitHub
-nachbearbeitbar, sie erscheinen im Update-Fenster). Versionen mit `-` (z. B. `2.1.0-beta.1`) werden Pre-Releases.
+nachbearbeitbar, sie erscheinen im Update-Fenster). Versionen mit `-` werden Pre-Releases und
+gehen nur an den experimentellen Kanal: auf dem Branch `experimental` `version = "2.8.0-experimental.1"` setzen und
+`v2.8.0-experimental.1` taggen. Stabile Versionen kommen von `main`.
 
 ## Hersteller-Updates
 

@@ -14,6 +14,7 @@ use crate::api;
 use crate::market::{Modal, spinner};
 use crate::model::s;
 use crate::panel::ConfirmButton;
+use crate::select::Switch;
 use crate::store::{InfoWhat, Over, Store, use_store};
 
 fn mb(b: f64) -> String {
@@ -310,6 +311,22 @@ pub fn Updates() -> impl IntoView {
             refresh(false).await;
         });
     };
+    // on: get experimental versions too. deckd reads the channel from the config, so save it first
+    let switching = RwSignal::new(false);
+    let set_channel = move |on: bool| {
+        switching.set(true);
+        st.edit(|c| c["update_channel"] = json!(if on { "experimental" } else { "stable" }));
+        spawn_local(async move {
+            st.save_now().await;
+            match api::post("/api/updates/app/check", &json!({})).await {
+                Ok(r) if r["error"].is_string() => st.toast(s(&r, "error"), true, None),
+                Err(e) => st.toast(&e, true, None),
+                Ok(_) => {}
+            }
+            refresh(false).await;
+            switching.try_set(false);
+        });
+    };
     let update_plugins = move |uuids: Value| {
         spawn_local(async move {
             let r = api::post("/api/updates/plugins", &json!({ "uuids": uuids }))
@@ -363,6 +380,9 @@ pub fn Updates() -> impl IntoView {
         let checking = v["checking"].as_bool().unwrap_or(false);
         let checked = v["checked"].as_f64().unwrap_or(0.0);
         let available = app["available"].as_bool().unwrap_or(false);
+        // an experimental build on the stable channel: the stable release is older, going there is an own step
+        let switch = app["switch"].as_bool().unwrap_or(false);
+        let experimental = app["experimental"].as_bool().unwrap_or(false);
         let has_release = !ar.is_null();
         let plugins = v["plugins"].as_array().cloned().unwrap_or_default();
         let st_inst = s(studio, "installed").to_string();
@@ -386,8 +406,8 @@ pub fn Updates() -> impl IntoView {
             <div class="facts">
                 {fact(
                     "Deck Studio",
-                    format!("v{ver}{}", if available { format!(" → {}", s(ar, "version")) } else if has_release { tr(" · aktuell").into() } else { String::new() }),
-                    if available { "new" } else if has_release { "ok2" } else { "" },
+                    format!("v{ver}{}", if available { format!(" → {}", s(ar, "version")) } else if has_release && !switch { tr(" · aktuell").into() } else { String::new() }),
+                    if available { "new" } else if has_release && !switch { "ok2" } else { "" },
                 )}
                 {fact(
                     tr("Plugin-Updates"),
@@ -414,7 +434,7 @@ pub fn Updates() -> impl IntoView {
             </div>
         };
         // ---- Deck Studio
-        let app_sec = if available {
+        let app_sec = if available || switch {
             let title = s(ar, "title");
             let head = format!(
                 "{}{}{}",
@@ -442,9 +462,15 @@ pub fn Updates() -> impl IntoView {
                 "loading" => tr("Lädt …"),
                 "installing" => tr("Installiert …"),
                 "restarting" => tr("Startet neu …"),
+                _ if switch => tr("Zu Stable wechseln"),
                 _ => tr("Jetzt aktualisieren"),
             };
             view! {
+                {switch.then(|| view! {
+                    <div class="note">
+                        {trf!("Du nutzt die experimentelle Version {}. Die aktuelle stabile ist {}. Du kannst jetzt zurückwechseln oder auf die nächste stabile Version warten.", ver, to)}
+                    </div>
+                })}
                 <div class="note">{head}</div>
                 {(!notes.is_empty()).then(|| view! { <div class="notes txt note">{notes}</div> })}
                 <div style="display:flex;gap:8px;align-items:center">
@@ -497,6 +523,22 @@ pub fn Updates() -> impl IntoView {
                 <div class="note" style="margin-top:4px">{line}</div>
             }
         });
+        let channel = view! {
+            <div class="row2" style="margin-top:8px">
+                <div style="flex:1;min-width:0">
+                    <b>{tr("Experimentelle Versionen")}</b>
+                    <div class="note">
+                        {tr("Neue Funktionen früher testen. Diese Versionen können Fehler haben. Aus: nur stabile Versionen.")}
+                    </div>
+                </div>
+                <Switch
+                    on=Signal::derive(move || experimental)
+                    disabled=Signal::derive(move || a_busy || switching.get())
+                    title=tr("Experimentelle Versionen")
+                    toggle=set_channel
+                />
+            </div>
+        };
         let backup = s(app, "backup").to_string();
         let rollback = (!backup.is_empty() && !a_busy).then(|| {
             view! {
@@ -655,6 +697,7 @@ pub fn Updates() -> impl IntoView {
                 {app_sec}
                 {job}
                 {rollback}
+                {channel}
             </div>
             <div class="sec">
                 <h4><span class="t">"Plugins"</span></h4>

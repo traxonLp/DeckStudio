@@ -527,6 +527,7 @@ fn post(app: &App, path: &str, q: &HashMap<String, String>, body: &[u8]) -> anyh
             u.check();
             json_out(200, u.get())
         }
+        "/api/updates/app/check" => json_out(200, updates()?.check_app()?),
         "/api/updates/app" => json_out(200, updates()?.app.install()?),
         "/api/updates/app/rollback" => json_out(200, updates()?.app.rollback()?),
         "/api/updates/plugins" => {

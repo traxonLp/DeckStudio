@@ -8,12 +8,17 @@
 //! progress, no click needed). The NSIS installer's hooks stop deckd, replace the program files and start deckd
 //! again. User data is never touched.
 //!
+//! Two channels: stable is the newest normal release (from `main`), experimental the highest version of all releases,
+//! pre-releases (`2.7.0-experimental.1`, from `experimental`) included. Back on stable, an experimental build is
+//! offered the current stable release even though that is older (`is_switch`).
+//!
 //! If the new version keeps crashing right after the update, the supervisor runs previous-setup.exe.
 
 use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -101,6 +106,51 @@ fn release_info(rel: &Value) -> Value {
     })
 }
 
+/// Is release `a` newer than `b`? By semver: `2.7.0-experimental.2` < `2.7.0-experimental.10` < `2.7.0`.
+fn newer_release(a: &str, b: &str) -> bool {
+    match (semver::Version::parse(a), semver::Version::parse(b)) {
+        (Ok(a), Ok(b)) => a.cmp_precedence(&b).is_gt(),
+        _ => newer(a, b),
+    }
+}
+
+/// `2.7.0-experimental.1`: a version of the experimental channel.
+pub fn is_experimental(version: &str) -> bool {
+    semver::Version::parse(version).is_ok_and(|v| !v.pre.is_empty())
+}
+
+/// Does going from `current` to the stable release `to` leave the experimental channel for an older version?
+fn is_switch(current: &str, to: &str) -> bool {
+    is_experimental(current) && !to.is_empty() && !is_experimental(to) && !newer_release(to, current)
+}
+
+/// The highest version in a list of releases, stable or not, that can be installed (setup and signature are there).
+fn highest(releases: &Value) -> Option<Value> {
+    let mut best: Option<Value> = None;
+    for r in releases.as_array()?.iter().filter(|r| r["draft"] != true) {
+        let r = release_info(r);
+        let v = r["version"].as_str().unwrap_or("");
+        if r["asset"].is_object()
+            && r["sig"].is_object()
+            && semver::Version::parse(v).is_ok()
+            && best.as_ref().is_none_or(|b| newer_release(v, b["version"].as_str().unwrap_or("")))
+        {
+            best = Some(r);
+        }
+    }
+    best
+}
+
+/// The release the experimental channel gets.
+fn latest_experimental() -> anyhow::Result<Value> {
+    let r = open(
+        &format!("{API}/repos/{REPO}/releases?per_page=100"),
+        "application/vnd.github+json",
+        Duration::from_secs(30),
+    )?;
+    highest(&r.json()?).ok_or_else(|| anyhow!(i18n::trf!("Kein Release in {} gefunden", REPO)))
+}
+
 /// The newest published release (no drafts, no pre-releases).
 pub fn latest() -> anyhow::Result<Value> {
     let r =
@@ -168,24 +218,54 @@ pub struct SelfUpdater {
     paths: Paths,
     release: Mutex<Option<Value>>,
     job: Arc<Mutex<Value>>,
+    /// the experimental channel is on
+    experimental: AtomicBool,
 }
 
 impl SelfUpdater {
     pub fn new(paths: Paths) -> SelfUpdater {
-        SelfUpdater { paths, release: Mutex::new(None), job: Arc::new(Mutex::new(Value::Null)) }
+        SelfUpdater {
+            paths,
+            release: Mutex::new(None),
+            job: Arc::new(Mutex::new(Value::Null)),
+            experimental: AtomicBool::new(is_experimental(VERSION)),
+        }
     }
 
     fn dir(&self) -> PathBuf {
         self.paths.updates.clone()
     }
 
+    /// Choose the channel. What was found on the other one does not count any more.
+    pub fn set_experimental(&self, on: bool) {
+        let mut release = self.release.lock();
+        if self.experimental.swap(on, Ordering::SeqCst) != on {
+            *release = None;
+        }
+    }
+
     pub fn check(&self) -> anyhow::Result<()> {
-        *self.release.lock() = Some(latest()?);
+        let on = self.experimental.load(Ordering::SeqCst);
+        let found = if on { latest_experimental()? } else { latest()? };
+        let mut release = self.release.lock();
+        // switched while asking GitHub: the check for the other channel brings its own result
+        if self.experimental.load(Ordering::SeqCst) == on {
+            *release = Some(found);
+        }
         Ok(())
     }
 
+    fn found(&self) -> String {
+        self.release.lock().as_ref().and_then(|r| r["version"].as_str()).unwrap_or("").to_string()
+    }
+
     pub fn available(&self) -> bool {
-        self.release.lock().as_ref().is_some_and(|r| newer(r["version"].as_str().unwrap_or(""), VERSION))
+        newer_release(&self.found(), VERSION)
+    }
+
+    /// The stable channel is chosen, but an experimental build runs: the stable release to go back to is older.
+    fn switchable(&self) -> bool {
+        !self.experimental.load(Ordering::SeqCst) && is_switch(VERSION, &self.found())
     }
 
     /// Version whose installer is kept for the rollback.
@@ -197,6 +277,7 @@ impl SelfUpdater {
 
     pub fn get(&self) -> Value {
         json!({"current": VERSION, "repo": REPO, "release": *self.release.lock(), "available": self.available(),
+               "switch": self.switchable(), "experimental": self.experimental.load(Ordering::SeqCst),
                "job": *self.job.lock(), "backup": self.backup_version(), "signed": public_key().is_some()})
     }
 
@@ -242,14 +323,16 @@ impl SelfUpdater {
     pub fn install(&self) -> anyhow::Result<Value> {
         // one lock, released at the end of the statement: available() locks `release` again (not reentrant)
         let rel = self.release.lock().clone();
-        let rel = rel.filter(|_| self.available()).ok_or_else(|| anyhow!(i18n::tr("Kein Update verfügbar")))?;
+        let rel = rel
+            .filter(|_| self.available() || self.switchable())
+            .ok_or_else(|| anyhow!(i18n::tr("Kein Update verfügbar")))?;
         if self.busy() {
             return Ok(self.job.lock().clone());
         }
         let to = rel["version"].as_str().unwrap_or("").to_string();
         *self.job.lock() = json!({"state": "loading", "done": 0, "total": rel["asset"]["size"], "to": to});
         let job = self.job.clone();
-        let me = SelfUpdater { paths: self.paths.clone(), release: Mutex::new(None), job: job.clone() };
+        let me = SelfUpdater { job: job.clone(), ..SelfUpdater::new(self.paths.clone()) };
         crate::studio::spawn("selfupdate", move || {
             let r = (|| -> anyhow::Result<()> {
                 let dir = me.dir();
@@ -400,6 +483,67 @@ mod tests {
         let r = release_info(&json!({"tag_name": "v2.2.0", "assets": [
             {"name": "DeckStudio_2.2.0_x64-setup.exe", "url": "u"}, {"name": "DeckStudio_2.2.0_x64-setup.exe.sig", "url": "s"}]}));
         assert!(r["asset"].is_null() && r["sig"].is_null());
+    }
+
+    #[test]
+    fn experimental_versions_come_before_the_stable_one() {
+        let order = [
+            "2.5.6",
+            "2.6.0",
+            "2.7.0-experimental.1",
+            "2.7.0-experimental.2",
+            "2.7.0-experimental.10",
+            "2.7.0",
+            "2.10.0",
+        ];
+        for (i, a) in order.iter().enumerate() {
+            for (j, b) in order.iter().enumerate() {
+                assert_eq!(newer_release(a, b), i > j, "{a} newer than {b}?");
+            }
+        }
+        assert!(!newer_release("", "2.6.0"), "nothing found");
+        assert!(is_experimental("2.7.0-experimental.1") && !is_experimental("2.7.0") && !is_experimental(""));
+        // back to stable: offered while the stable release is older; a newer one is a normal update
+        assert!(is_switch("2.7.0-experimental.1", "2.6.0"));
+        assert!(!is_switch("2.7.0-experimental.1", "2.7.0"));
+        assert!(!is_switch("2.6.0", "2.5.6"), "stable never goes back");
+        assert!(!is_switch("2.7.0-experimental.1", ""));
+    }
+
+    #[test]
+    fn experimental_channel_takes_the_highest_version() {
+        let rel = |tag: &str, draft: bool, files: &[&str]| {
+            let assets: Vec<_> = files.iter().map(|n| json!({"name": n, "url": n})).collect();
+            json!({"tag_name": tag, "draft": draft, "assets": assets})
+        };
+        let sig = format!("{ASSET}.sig");
+        let full = [ASSET, sig.as_str()];
+        let pick = |l: &[Value]| highest(&json!(l)).map(|r| r["version"].as_str().unwrap().to_string());
+        // GitHub sorts by date: a stable fix can come after a higher experimental version
+        let mut l = vec![
+            rel("v2.6.1", false, &full),
+            rel("v2.7.0-experimental.10", false, &full),
+            rel("v2.7.0-experimental.9", false, &full),
+        ];
+        assert_eq!(pick(&l).as_deref(), Some("2.7.0-experimental.10"));
+        // not for us: a draft, one without signature, a tag that is no version
+        l.extend([rel("v3.0.0", true, &full), rel("v2.9.0", false, &[ASSET]), rel("nightly-9", false, &full)]);
+        assert_eq!(pick(&l).as_deref(), Some("2.7.0-experimental.10"));
+        l.push(rel("v2.7.0", false, &full));
+        assert_eq!(pick(&l).as_deref(), Some("2.7.0"), "the finished version ends the experimental ones");
+        assert_eq!(pick(&[]), None);
+    }
+
+    #[test]
+    fn switching_the_channel_drops_the_found_release() {
+        let up = SelfUpdater::new(Paths::at(std::env::temp_dir().join("deckd-channeltest")));
+        up.set_experimental(true);
+        *up.release.lock() = Some(json!({"version": "99.0.0-experimental.1"}));
+        up.set_experimental(true);
+        assert!(up.available(), "same channel: kept");
+        up.set_experimental(false);
+        assert!(!up.available());
+        assert_eq!(up.get()["release"], Value::Null);
     }
 
     #[test]
