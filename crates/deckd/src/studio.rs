@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use d200_hid::{Callbacks, D200, KeyView};
 use d200_proto::{self as p, KEYS, SMALL_BACKGROUND, SMALL_CLOCK, SMALL_STATS, SMALL_WINDOW, kname, parse_kname};
@@ -23,6 +23,15 @@ pub fn now() -> f64 {
 /// Small window mode of our own (not a firmware mode): a clock drawn by Deck Studio, sent to the
 /// device as the wide key's background image (see clock.rs).
 pub const SMALL_OWN_CLOCK: i64 = 3;
+
+/// How long the D200 is left alone with a new page. It needs a moment to build it; a partial update that comes in
+/// meanwhile replaces it: the old page stays visible and only the updated keys change.
+const PAGE_SETTLE: Duration = Duration::from_millis(500);
+
+/// What is left of `PAGE_SETTLE` at `now`, for a page sent at `sent`.
+fn settle_left(sent: Option<Instant>, now: Instant) -> Option<Duration> {
+    PAGE_SETTLE.checked_sub(now.saturating_duration_since(sent?)).filter(|d| !d.is_zero())
+}
 
 /// Does this action show an own display on `key` (the wide key: small window mode 3, a normal key: type
 /// `face`)? Returns whether it shows seconds.
@@ -93,6 +102,9 @@ pub struct Studio {
     /// What each key of the current page shows on the device (`view_hash`). Partial updates leave out
     /// unchanged keys: the D200 shows a key black when an update sends it the image it already shows.
     shown: Mutex<HashMap<(u8, u8), u64>>,
+    /// When the last whole page went out. Held while key images are put together and sent, so that page and
+    /// partial updates can not overtake each other.
+    page_sent: Mutex<Option<Instant>>,
     pub blocked: AtomicBool,
     pub paused: AtomicBool,
     /// Called when the process should end (tray "Beenden", /api/shutdown, installer).
@@ -245,6 +257,7 @@ impl Studio {
             save_gen: AtomicU64::new(0),
             dirty_pending: AtomicBool::new(false),
             shown: Mutex::new(HashMap::new()),
+            page_sent: Mutex::new(None),
             blocked: AtomicBool::new(false),
             paused: AtomicBool::new(false),
             on_shutdown: OnceLock::new(),
@@ -503,12 +516,15 @@ impl Studio {
     fn clock_loop(self: Arc<Self>) {
         use chrono::Timelike;
         let mut data_ver = self.data.version();
+        let mut last_minute = chrono::Local::now().minute();
         loop {
             let ms = u64::from(chrono::Local::now().timestamp_subsec_millis()).min(999);
             std::thread::sleep(Duration::from_millis(1000 - ms + 20));
             let v = self.data.version();
             let new_data = std::mem::replace(&mut data_ver, v) != v;
-            let minute = chrono::Local::now().second() == 0;
+            // not `second() == 0`: sending can take longer than a second and would skip it
+            let m = chrono::Local::now().minute();
+            let minute = std::mem::replace(&mut last_minute, m) != m;
             let due: Vec<String> = self
                 .page_keys(None)
                 .iter()
@@ -797,6 +813,7 @@ impl Studio {
     /// Send the current page to the device.
     pub fn render(&self) {
         let Some(dev) = self.dev() else { return };
+        let mut page_sent = self.page_sent.lock();
         let (keys, idx, n, font) = {
             let s = self.st.lock();
             let pages = pages_of(&s.cfg, &s.profile);
@@ -831,6 +848,8 @@ impl Studio {
             Ok(_) => out.iter().map(|(ck, v)| (*ck, view_hash(v))).collect(),
             Err(_) => HashMap::new(),
         };
+        *page_sent = shown.is_ok().then(Instant::now);
+        drop(page_sent);
         match shown {
             Ok(n) => {
                 let page = self.st.lock().page.clone();
@@ -932,7 +951,15 @@ impl Studio {
         self.emit("plugin_key", json!({"key": key}));
     }
 
+    /// Send the changed keys of the current page, once the device is done with the page itself (`PAGE_SETTLE`).
     fn flush_dirty(&self) {
+        let sending = loop {
+            let sent = self.page_sent.lock();
+            let Some(left) = settle_left(*sent, Instant::now()) else { break sent };
+            // not while holding the lock: another page change must not wait for this
+            drop(sent);
+            std::thread::sleep(left);
+        };
         let (dirty, keys, font, partial) = {
             let mut s = self.st.lock();
             self.dirty_pending.store(false, Ordering::SeqCst);
@@ -945,6 +972,7 @@ impl Studio {
             return;
         }
         if !partial {
+            drop(sending); // render takes it itself
             self.render();
             return;
         }
@@ -1535,6 +1563,16 @@ mod tests {
         assert_eq!(face_action(&face, SMALL_WINDOW), None);
         assert_eq!(face_action(&json!({"type": "smallwindow", "mode": 1}), SMALL_WINDOW), None);
         assert_eq!((face_size(SMALL_WINDOW), face_size((1, 1))), ("wide", "key"));
+    }
+
+    #[test]
+    fn partial_updates_wait_for_a_new_page() {
+        let sent = Instant::now();
+        let left = |ms| settle_left(Some(sent), sent + Duration::from_millis(ms));
+        assert_eq!(settle_left(None, sent), None, "no page sent yet");
+        assert_eq!(left(0), Some(PAGE_SETTLE));
+        assert_eq!(left(200), Some(PAGE_SETTLE - Duration::from_millis(200)));
+        assert_eq!((left(500), left(5000)), (None, None));
     }
 
     #[test]
