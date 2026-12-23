@@ -20,7 +20,9 @@ fn files(dir: &Path, base: &Path, out: &mut Vec<(String, PathBuf)>) {
 }
 
 fn main() {
-    let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../studio-ui/dist");
+    // at run time, not env!(): cargo reuses this program for another checkout with the same target folder
+    let dist =
+        PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../studio-ui/dist");
     println!("cargo:rerun-if-changed={}", dist.display());
     let mut list = Vec::new();
     files(&dist, &dist, &mut list);
