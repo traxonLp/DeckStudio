@@ -153,6 +153,7 @@ pub fn Rail() -> impl IntoView {
                 <span class="tip">"Marketplace"</span>
                 {svg(r#"<path d="M3 7h12l-1-3H4z"/><path d="M4 7v8h10V7"/><path d="M7 15v-4h4v4"/>"#)}
             </button>
+            {crate::experiments::SHOWN.then(|| view! {
             <button
                 class="rb"
                 class:on=move || over() == Over::Exp
@@ -166,6 +167,7 @@ pub fn Rail() -> impl IntoView {
                 <span class="tip">{tr("Experimente")}</span>
                 {svg(r#"<path d="M6.5 3h5M7.5 3v5L3.5 15h11l-4-7V3"/><path d="M5.5 11.5h7"/>"#)}
             </button>
+            })}
             <button id="rbImport" class="rb" class:on=move || over() == Over::Import aria-label=tr("Importieren") on:click=move |e| toggle_fly(st, Over::Import, &e)>
                 <span class="tip">{tr("Importieren")}</span>
                 {svg(r#"<path d="M9 3v8M5.5 7.5 9 11l3.5-3.5"/><path d="M3 12v3h12v-3"/>"#)}
@@ -606,6 +608,8 @@ fn AboutFly() -> impl IntoView {
                     <dd><LangSwitch /></dd>
                     <dt>{tr("Autostart")}</dt>
                     <dd><AutostartSwitch about /></dd>
+                    <dt>{tr("WebP-Bilder")}</dt>
+                    <dd><WebpSwitch /></dd>
                 </dl>
                 <div class="row">
                     <button on:click=move |_| { let _ = window().open_with_url_and_target(manual(), "_blank"); }>{tr("Anleitung")}</button>
@@ -647,6 +651,20 @@ fn AutostartSwitch(about: RwSignal<Value>) -> impl IntoView {
             disabled=Signal::derive(move || busy.get() || about.with(Value::is_null))
             title=tr("Deck Studio mit Windows starten")
             toggle=toggle
+        />
+    }
+}
+
+/// Send key images to the deck as WebP: on unless turned off (deckd: `wire_image`).
+#[component]
+fn WebpSwitch() -> impl IntoView {
+    let st = use_store();
+    view! {
+        <Switch
+            on=Signal::derive(move || st.cfg.with(|c| c["experiments"]["webp"] != false))
+            disabled=Signal::derive(|| false)
+            title=tr("Tastenbilder als WebP senden: Seiten sind schneller auf dem Deck, bei kaum sichtbar geringerer Bildqualität. Gespeicherte Bilder bleiben unverändert.")
+            toggle=move |on: bool| st.edit(|c| c["experiments"]["webp"] = json!(on))
         />
     }
 }

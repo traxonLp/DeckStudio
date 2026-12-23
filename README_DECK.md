@@ -95,11 +95,11 @@ keinen eigenen Code und laufen deshalb nicht.
 Plugins landen in `plugins\`, Profile werden importiert, Icon-Pakete in `iconpacks\`
 (Link „Icon-Paket“ im Tasten-Editor).
 
-## Experimente
+## Tastenbilder als WebP
 
-Der Reiter **Experimente** links enthält Einstellungen, die noch erprobt werden. Alle sind ab Werk aus (`experiments` in der `config.json`).
+Standbilder gehen als WebP (Qualität 90) statt PNG ans Deck. Gemessen an einer Wallpaper-Seite: 112 statt 602 KB, 34 statt 103 ms Sendezeit. Gespeicherte Bilder bleiben unverändert, animierte Tasten sind nicht betroffen; ist das PNG kleiner, wird es gesendet. Abschalten: **Über Deck Studio → WebP-Bilder** (`experiments.webp` in der `config.json`; in 2.7.0 war das noch ein Experiment).
 
-- **Tastenbilder als WebP senden (Q90)**: Standbilder gehen als WebP statt PNG ans Deck. Gemessen an einer Wallpaper-Seite: 112 statt 602 KB, 34 statt 103 ms Sendezeit. Gespeicherte Bilder bleiben unverändert; ist das PNG kleiner, wird es gesendet.
+Experimentelle Versionen haben links zusätzlich den Reiter **Experimente** mit Einstellungen, die noch erprobt werden.
 
 ## Deck-Studio-Updates
 

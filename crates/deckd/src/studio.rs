@@ -93,7 +93,7 @@ pub struct Studio {
     st: Mutex<State>,
     dev: RwLock<Option<Arc<D200>>>,
     png_cache: Mutex<HashMap<PngCacheKey, Option<Vec<u8>>>>,
-    /// Experiment "WebP": SHA-1 of a key's PNG -> what is sent instead (None: the PNG is smaller)
+    /// Key images as WebP: SHA-1 of a key's PNG -> what is sent instead (None: the PNG is smaller)
     webp_cache: Mutex<HashMap<[u8; 20], Option<Vec<u8>>>>,
     pub plugins: OnceLock<Arc<PluginHost>>,
     pub updates: OnceLock<Arc<crate::updates::Updater>>,
@@ -775,11 +775,12 @@ impl Studio {
         s.cfg["pages"][&pid]["keys"].as_object().cloned().unwrap_or_default()
     }
 
-    /// What goes to the device for a key image: with the experiment "WebP" on, stills as WebP. Part of
-    /// `key_view`, so `shown` compares what is really sent: two PNGs can become the same WebP.
+    /// What goes to the device for a key image: stills as WebP, unless turned off. Part of `key_view`, so `shown`
+    /// compares what is really sent: two PNGs can become the same WebP. The setting was an experiment in 2.7.0 and
+    /// keeps its place in the config, so a choice made there still counts.
     fn wire_image(&self, png: Vec<u8>) -> Vec<u8> {
         use sha1::{Digest, Sha1};
-        if self.cfg_get(|c| c["experiments"]["webp"].clone()) != true {
+        if self.cfg_get(|c| c["experiments"]["webp"].clone()) == false {
             return png;
         }
         let key: [u8; 20] = Sha1::digest(&png).into();
@@ -1576,7 +1577,7 @@ mod tests {
     }
 
     #[test]
-    fn webp_experiment_changes_only_what_is_sent() {
+    fn webp_changes_only_what_is_sent() {
         let dir = std::env::temp_dir().join(format!("deckd-webp-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let st = Studio::new(Paths::resolve(Some(dir.clone()))).unwrap();
@@ -1590,9 +1591,7 @@ mod tests {
         let png = images::encode_png(&img);
         std::fs::write(st.paths.icons.join("a.png"), &png).unwrap();
         let sent = || st.key_view(&json!({"icon": "a.png"}), 0, 0).png.unwrap();
-        assert_eq!(sent(), png, "off by default");
-        st.st.lock().cfg["experiments"]["webp"] = json!(true);
-        let webp = sent();
+        let webp = sent(); // on by default
         assert!(crate::anim::is_webp(&webp) && webp.len() < png.len());
         let back = images::decode(&webp).unwrap().to_rgba8();
         assert_eq!((back.dimensions(), back.get_pixel(5, 5)[3], back.get_pixel(150, 150)[3]), ((196, 196), 0, 255));
@@ -1608,7 +1607,9 @@ mod tests {
         assert_eq!(st.wire_image(webp.clone()), webp);
         assert_eq!(st.wire_image(b"GIF89a".to_vec()), b"GIF89a");
         st.st.lock().cfg["experiments"]["webp"] = json!(false);
-        assert_eq!(sent(), png);
+        assert_eq!(sent(), png, "turned off");
+        st.st.lock().cfg["experiments"]["webp"] = json!(true);
+        assert_eq!(sent(), webp);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

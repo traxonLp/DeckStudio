@@ -862,10 +862,11 @@ pub static EN: &[(&str, &str)] = &[
     // studio-ui/src/experiments.rs
     ("Experimente", "Experiments"),
     ("Noch in Erprobung, jederzeit wieder abschaltbar", "Still being tried out, can be turned off at any time"),
-    ("Übertragung", "Transfer"),
-    ("Tastenbilder als WebP senden (Q90)", "Send key images as WebP (Q90)"),
+    ("Zurzeit gibt es keine Experimente.", "There are no experiments at the moment."),
+    // sending key images as WebP (About Deck Studio)
+    ("WebP-Bilder", "WebP images"),
     (
-        "Seiten mit vielen Bildern sind schneller auf dem Deck, bei kaum sichtbar geringerer Bildqualität. Deine Bilder bleiben unverändert gespeichert, animierte Tasten sind nicht betroffen.",
-        "Pages with many images reach the deck faster, at a barely visible loss of image quality. Your images stay stored unchanged, animated keys are not affected.",
+        "Tastenbilder als WebP senden: Seiten sind schneller auf dem Deck, bei kaum sichtbar geringerer Bildqualität. Gespeicherte Bilder bleiben unverändert.",
+        "Send key images as WebP: pages reach the deck faster, at a barely visible loss of image quality. Stored images stay unchanged.",
     ),
 ];

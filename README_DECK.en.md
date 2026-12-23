@@ -95,11 +95,11 @@ no code of their own and therefore do not run.
 Plugins go to `plugins\`, profiles are imported, icon packs go to `iconpacks\`
 (the **Icon pack** link in the key editor).
 
-## Experiments
+## Key images as WebP
 
-The **Experiments** tab on the left holds settings that are still being tried out. All are off by default (`experiments` in `config.json`).
+Still images go to the deck as WebP (quality 90) instead of PNG. Measured with a wallpaper page: 112 instead of 602 KB, sent in 34 instead of 103 ms. Stored images stay unchanged, animated keys are not affected; if the PNG is smaller, the PNG is sent. Turn it off: **About Deck Studio → WebP images** (`experiments.webp` in `config.json`; in 2.7.0 this was still an experiment).
 
-- **Send key images as WebP (Q90)**: still images go to the deck as WebP instead of PNG. Measured with a wallpaper page: 112 instead of 602 KB, sent in 34 instead of 103 ms. Stored images stay unchanged; if the PNG is smaller, the PNG is sent.
+Experimental versions also have the **Experiments** tab on the left, with settings that are still being tried out.
 
 ## Deck Studio updates
 
