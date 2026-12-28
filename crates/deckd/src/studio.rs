@@ -1213,13 +1213,15 @@ impl Studio {
 
     fn action_failed(&self, t: &str, e: &str) {
         self.log(&format!("Aktion {t} fehlgeschlagen: {e}"));
-        self.emit("error", json!({"text": format!("{t}: {e}")}));
+        // the editor has the names of the actions
+        self.emit("error", json!({"action": t, "text": e}));
     }
 
     fn exec(self: &Arc<Self>, a: &Value, stop: &AtomicBool) -> Result<(), String> {
         match sget(a, "type") {
             "hotkey" => act::hotkey(sget(a, "keys"))?,
             "open" => act::open_target(sget(a, "path"))?,
+            "game" => crate::games::start(sget(a, "game"), sget(a, "name"))?,
             "website" => act::open_url(sget(a, "url"))?,
             "text" => act::type_text(sget(a, "text"))?,
             "command" => act::run_command(sget(a, "command"))?,
@@ -1278,7 +1280,8 @@ impl Studio {
                 continue;
             }
             last = exe.clone();
-            let dir_of = |p: &str| p.rsplit_once('\\').map(|x| x.0.to_string()).unwrap_or_default();
+            // with the `\` at the end, so that `Game` is not also `Game 2`
+            let dir_of = |p: &str| p.rfind('\\').map(|i| p[..=i].to_string()).unwrap_or_default();
             let (matched, cur, auto, def) = {
                 let s = self.st.lock();
                 let mut m = None;

@@ -632,7 +632,7 @@ pub fn Info(what: InfoWhat) -> impl IntoView {
                 {fact(tr("Beliebtheit"), popular)}
                 {fact(tr("Erschienen"), s(&mk, "created").to_string())}
                 {fact(tr("Aktualisiert"), s(&mk, "updated").to_string())}
-                {fact("Plugin-ID", uuid)}
+                {fact(tr("Plugin-ID"), uuid)}
                 {fact(tr("Mind. Ulanzi Studio"), s(&inst, "software").to_string())}
             </div>
             {(!overview.is_empty()).then(|| view! {

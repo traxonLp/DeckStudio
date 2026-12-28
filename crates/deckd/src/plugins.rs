@@ -1077,7 +1077,7 @@ impl PluginHost {
                     .collect();
                 if !exts.is_empty() {
                     let name = flt[..a].trim();
-                    d = d.add_filter(if name.is_empty() { "Dateien" } else { name }, &exts);
+                    d = d.add_filter(if name.is_empty() { i18n::tr("Dateien") } else { name }, &exts);
                 }
             }
             d.pick_file()

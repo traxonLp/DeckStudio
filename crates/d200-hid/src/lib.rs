@@ -58,7 +58,7 @@ impl std::fmt::Display for Error {
             Error::NotFound => f.write_str("Ulanzi D200 nicht gefunden (USB 2207:0019)"),
             Error::Hid(e) => write!(f, "HID: {e}"),
             Error::Zip(e) => write!(f, "{e}"),
-            Error::Closed => f.write_str("Gerät getrennt"),
+            Error::Closed => f.write_str(i18n::tr("Gerät getrennt")),
         }
     }
 }
@@ -161,7 +161,11 @@ impl D200 {
                         while i.alive.load(Ordering::Relaxed) {
                             if let Err(e) = send_small(&i, None) {
                                 i.log(&format!("D200: keep-alive fehlgeschlagen: {e}"));
-                                i.trace("warn", Some(p::CMD_SMALL_WINDOW), &format!("Keep-alive fehlgeschlagen: {e}"));
+                                i.trace(
+                                    "warn",
+                                    Some(p::CMD_SMALL_WINDOW),
+                                    &i18n::trf!("Keep-alive fehlgeschlagen: {}", e),
+                                );
                             }
                             std::thread::sleep(every);
                         }
@@ -276,11 +280,11 @@ fn describe(cmd: u16, payload: &[u8], n: usize) -> String {
     };
     let text = || String::from_utf8_lossy(payload).into_owned();
     match cmd {
-        p::CMD_SET_BUTTONS => format!("Seite senden · {size} · {n} Pakete"),
-        p::CMD_UPDATE_BUTTONS => format!("Tasten aktualisieren · {size} · {n} Pakete"),
+        p::CMD_SET_BUTTONS => i18n::trf!("Seite senden · {} · {} Pakete", size, n),
+        p::CMD_UPDATE_BUTTONS => i18n::trf!("Tasten aktualisieren · {} · {} Pakete", size, n),
         p::CMD_SMALL_WINDOW => format!("Keep-alive · {}", text()),
-        p::CMD_BRIGHTNESS => format!("Helligkeit {}", text()),
-        p::CMD_LABEL_STYLE => format!("Beschriftungsstil · {}", text().chars().take(80).collect::<String>()),
+        p::CMD_BRIGHTNESS => i18n::trf!("Helligkeit {}", text()),
+        p::CMD_LABEL_STYLE => i18n::trf!("Beschriftungsstil · {}", text().chars().take(80).collect::<String>()),
         _ => format!("{size} · {}", hex(&payload[..payload.len().min(16)])),
     }
 }
@@ -297,7 +301,7 @@ fn reader_loop(inner: &Inner, dev: HidDevice) {
             Err(_) => {
                 if inner.alive.swap(false, Ordering::Relaxed) {
                     inner.log("D200: Lesefehler - Gerät getrennt?");
-                    inner.trace("warn", None, "Lesefehler – Gerät getrennt?");
+                    inner.trace("warn", None, i18n::tr("Lesefehler – Gerät getrennt?"));
                 }
                 return;
             }
@@ -314,8 +318,13 @@ fn reader_loop(inner: &Inner, dev: HidDevice) {
             p::IN_BUTTON => {
                 if let Some(b) = p::parse_button(&payload) {
                     let key = p::key_of(b.index);
-                    let what = if b.pressed { "gedrückt" } else { "losgelassen" };
-                    inner.trace("in", Some(cmd), &format!("Taste {}_{} {what}", key.0, key.1));
+                    let k = format!("{}_{}", key.0, key.1);
+                    let what = if b.pressed {
+                        i18n::trf!("Taste {} gedrückt", k)
+                    } else {
+                        i18n::trf!("Taste {} losgelassen", k)
+                    };
+                    inner.trace("in", Some(cmd), &what);
                     if let Some(f) = &inner.cb.on_button {
                         // never kill the reader
                         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(key, b.pressed))).is_err() {
@@ -335,7 +344,7 @@ fn reader_loop(inner: &Inner, dev: HidDevice) {
             _ => {
                 let h = hex(&payload[..payload.len().min(32)]);
                 inner.log(&format!("D200: unbekannte Nachricht 0x{cmd:04x} {h}"));
-                inner.trace("warn", Some(cmd), &format!("Unbekannte Nachricht · {h}"));
+                inner.trace("warn", Some(cmd), &i18n::trf!("Unbekannte Nachricht · {}", h));
             }
         }
     }

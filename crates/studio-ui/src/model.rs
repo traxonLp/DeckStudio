@@ -83,25 +83,21 @@ pub fn page_label(cfg: &Value, id: &str, depth: u8, no_name: bool) -> String {
     if !name.is_empty() {
         return trf!("Ordner {}", name);
     }
-    if let Some(pages) = cfg["pages"].as_object() {
-        for (pid, p) in pages {
-            if let Some(ks) = p["keys"].as_object() {
-                for (kk, k) in ks {
-                    if pid != id && opened_folders(&k["action"]).contains(&id) {
-                        let t = s(k, "text").replace('\n', " ").trim().to_string();
-                        if !t.is_empty() {
-                            return trf!("Ordner {}", t);
-                        }
-                        if depth > 2 {
-                            return trf!("Ordner {}", "");
-                        }
-                        return trf!("Ordner ({}, Taste {})", page_label(cfg, pid, depth + 1, false), kk);
-                    }
-                }
-            }
+    match opener(cfg, id) {
+        Some((_, _, t)) if !t.is_empty() => trf!("Ordner {}", t),
+        Some((pid, k, _)) if depth <= 2 => {
+            trf!("Ordner ({}, Taste {})", page_label(cfg, pid, depth + 1, false), key_no(k))
         }
+        _ => tr("Ordner").into(),
     }
-    tr("Ordner").into()
+}
+
+/// The first key that opens folder `id`: its page, place and text.
+fn opener<'a>(cfg: &'a Value, id: &str) -> Option<(&'a str, &'a str, String)> {
+    cfg["pages"].as_object()?.iter().filter(|(pid, _)| *pid != id).find_map(|(pid, p)| {
+        let (kk, k) = p["keys"].as_object()?.iter().find(|(_, k)| opened_folders(&k["action"]).contains(&id))?;
+        Some((pid.as_str(), kk.as_str(), s(k, "text").replace('\n', " ").trim().to_string()))
+    })
 }
 
 /// Folder pages an action opens: its own, or those of the steps of a multi action.
@@ -134,6 +130,7 @@ pub fn needed_field(t: &str) -> Option<&'static str> {
     Some(match t {
         "hotkey" => "keys",
         "open" => "path",
+        "game" => "game",
         "website" => "url",
         "text" => "text",
         "command" => "command",
@@ -143,6 +140,35 @@ pub fn needed_field(t: &str) -> Option<&'static str> {
     })
 }
 
+/// Set the game of a key, or of step `step` of its multi action. The game's name becomes the text of the key, unless
+/// the user wrote one or the key is part of a wallpaper.
+pub fn set_game(k: &mut Value, step: Option<usize>, id: &str, name: &str) {
+    if let Some(i) = step {
+        if let Some(a) = k.pointer_mut(&format!("/action/actions/{i}")) {
+            a["game"] = json!(id);
+            a["name"] = json!(name);
+        }
+        return;
+    }
+    let before = s(&k["action"], "name").to_string();
+    let text = s(k, "text");
+    if text.is_empty() && s(k, "wall").is_empty() || !text.is_empty() && text == before {
+        k["text"] = json!(name);
+    }
+    k["action"]["game"] = json!(id);
+    k["action"]["name"] = json!(name);
+}
+
+/// Put a game's picture on its key. Unless asked for `by_hand`, an own image and a wallpaper tile stay; the picture of
+/// the game chosen before (`cover`) does not.
+pub fn set_game_icon(k: &mut Value, icon: &str, by_hand: bool) {
+    let cur = s(k, "icon");
+    if by_hand || cur.is_empty() || cur == s(&k["action"], "cover") {
+        k["icon"] = json!(icon);
+        k["action"]["cover"] = json!(icon);
+    }
+}
+
 /// Seconds typed by hand, with point or comma (0 to 60, the limit in deckd).
 pub fn parse_seconds(t: &str) -> Option<f64> {
     t.trim().replace(',', ".").parse().ok().filter(|n| (0.0..=60.0).contains(n))
@@ -150,15 +176,19 @@ pub fn parse_seconds(t: &str) -> Option<f64> {
 
 /// Short folder name for the strip and lists.
 pub fn folder_name(cfg: &Value, id: &str, no_name: bool) -> String {
-    let l = page_label(cfg, id, 0, no_name);
-    let folder = trf!("Ordner {}", "");
-    let key = trf!("Taste {}", "");
-    if let Some(inner) = l.strip_prefix(&format!("{folder}(")).and_then(|x| x.strip_suffix(')'))
-        && let Some(pos) = inner.rfind(&key)
-    {
-        return inner[pos..].to_string();
+    let pg = &cfg["pages"][id];
+    let name = if no_name { "" } else { s(pg, "name").trim() };
+    if !name.is_empty() {
+        return name.to_string();
     }
-    l.strip_prefix(&folder).map(str::to_string).unwrap_or(l)
+    if profile_pages(cfg, s(pg, "profile")).iter().any(|p| p == id) {
+        return page_default(cfg, id);
+    }
+    match opener(cfg, id) {
+        Some((_, _, t)) if !t.is_empty() => t,
+        Some((_, k, _)) => trf!("Taste {}", key_no(k)),
+        None => tr("Ordner").into(),
+    }
 }
 
 fn sub_folders(cfg: &Value, id: &str, profile: &str) -> Vec<String> {
@@ -219,19 +249,28 @@ fn page_value(pid: &str, with_back: bool) -> Value {
     json!({"profile": pid, "keys": keys})
 }
 
-pub const MEDIA: [&str; 7] =
-    ["Play_Pause", "Next_Track", "Prev_Track", "Stop", "Volume_Up", "Volume_Down", "Volume_Mute"];
+/// Labels are German keys: show them with `tr`.
+pub const MEDIA: [(&str, &str); 7] = [
+    ("Play_Pause", "Wiedergabe / Pause"),
+    ("Next_Track", "Nächster Titel"),
+    ("Prev_Track", "Vorheriger Titel"),
+    ("Stop", "Stopp"),
+    ("Volume_Up", "Lauter"),
+    ("Volume_Down", "Leiser"),
+    ("Volume_Mute", "Stummschalten"),
+];
 /// Labels are German keys: show them with `tr`.
 /// 3 is not a firmware mode: Deck Studio draws the clock and sends it as background image.
 pub const SMALL: [(i64, &str); 4] =
     [(0, "Statistik (CPU/RAM)"), (1, "Uhr"), (2, "Hintergrundbild"), (3, "Eigene Anzeige")];
 
 /// Labels are German keys: show them with `tr`.
-pub const ACTIONS: [(&str, &str); 17] = [
+pub const ACTIONS: [(&str, &str); 18] = [
     ("", "– keine –"),
     ("hotkey", "Tastenkombination"),
     ("media", "Medien"),
     ("open", "Programm / Datei öffnen"),
+    ("game", "Spiel starten"),
     ("website", "Website"),
     ("text", "Text tippen"),
     ("command", "Befehl ausführen"),
@@ -252,6 +291,7 @@ pub fn action_icon(t: &str) -> Option<&'static str> {
         "hotkey" => "keyboard",
         "media" => "music",
         "open" => "rocket",
+        "game" => "gamepad",
         "website" => "globe",
         "text" => "i-cursor",
         "command" => "terminal",
@@ -282,7 +322,18 @@ pub fn face_size(key: &str) -> &'static str {
 }
 
 pub fn is_media(keys: &str) -> bool {
-    MEDIA.contains(&keys) || matches!(keys, "Volumn_Up" | "Volumn_Down" | "Volumn_Mute")
+    MEDIA.iter().any(|(m, _)| *m == keys) || matches!(keys, "Volumn_Up" | "Volumn_Down" | "Volumn_Mute")
+}
+
+/// What a media key does (also in Ulanzi's spelling "Volumn").
+pub fn media_name(keys: &str) -> &str {
+    let k = keys.replace("Volumn", "Volume");
+    MEDIA.iter().find(|(m, _)| *m == k).map_or(keys, |(_, n)| tr(n))
+}
+
+/// Name of a built-in action, `t` as in `ui_type`.
+pub fn action_name(t: &str) -> &str {
+    ACTIONS.iter().find(|(id, _)| *id == t).map_or(t, |(_, n)| tr(n))
 }
 
 /// Type shown in the action select ("media" is a hotkey with a media key).
@@ -317,6 +368,48 @@ mod tests {
                 "x": {"profile": "q", "keys": {}}
             }
         })
+    }
+
+    /// The test in the i18n crate only sees texts written inside a call of `tr`, not those of tables.
+    #[test]
+    fn labels_have_english() {
+        let small = SMALL.iter().map(|x| x.1);
+        for l in ACTIONS.iter().chain(&MEDIA).map(|x| x.1).chain(small) {
+            assert!(i18n::has_english(l), "{l}");
+        }
+        assert_eq!(media_name("Volumn_Up"), "Lauter");
+        assert_eq!(action_name("open"), "Programm / Datei öffnen");
+        assert_eq!(action_name("other"), "other");
+    }
+
+    #[test]
+    fn game_on_a_key() {
+        let mut k = json!({"action": {"type": "game"}});
+        set_game(&mut k, None, "steam:1", "A");
+        set_game_icon(&mut k, "a.png", false);
+        assert_eq!((s(&k, "text"), s(&k, "icon"), s(&k["action"], "game")), ("A", "a.png", "steam:1"));
+        // another game: its name and picture replace those of the first
+        set_game(&mut k, None, "steam:2", "B");
+        set_game_icon(&mut k, "b.png", false);
+        assert_eq!((s(&k, "text"), s(&k, "icon")), ("B", "b.png"));
+        // the user's own stay
+        k["text"] = json!("Mine");
+        k["icon"] = json!("mine.png");
+        set_game(&mut k, None, "steam:1", "A");
+        set_game_icon(&mut k, "a.png", false);
+        assert_eq!((s(&k, "text"), s(&k, "icon")), ("Mine", "mine.png"));
+        set_game_icon(&mut k, "a.png", true);
+        assert_eq!(s(&k, "icon"), "a.png");
+        // so does a wallpaper
+        let mut w = json!({"icon": "t.png", "wall": "t.png", "action": {"type": "game"}});
+        set_game(&mut w, None, "steam:1", "A");
+        set_game_icon(&mut w, "a.png", false);
+        assert_eq!((s(&w, "text"), s(&w, "icon")), ("", "t.png"));
+        // a step changes nothing but itself
+        let mut m = json!({"action": {"type": "multi", "actions": [{"type": "wait"}, {"type": "game"}]}});
+        set_game(&mut m, Some(1), "steam:1", "A");
+        assert_eq!(m["action"]["actions"][1], json!({"type": "game", "game": "steam:1", "name": "A"}));
+        assert!(m.get("text").is_none());
     }
 
     #[test]
@@ -358,10 +451,10 @@ mod tests {
         assert_eq!(page_label(&c, "b", 0, false), "Musik");
         assert_eq!(page_label(&c, "b", 0, true), "Seite 2");
         assert_eq!(page_label(&c, "f", 0, false), "Ordner Spiele");
-        assert_eq!(page_label(&c, "g", 0, false), "Ordner (Ordner Spiele, Taste 4_0)");
+        assert_eq!(page_label(&c, "g", 0, false), "Ordner (Ordner Spiele, Taste 05)");
         assert_eq!(page_label(&c, "h", 0, false), "Ordner");
         assert_eq!(folder_name(&c, "f", false), "Spiele");
-        assert_eq!(folder_name(&c, "g", false), "Taste 4_0");
+        assert_eq!(folder_name(&c, "g", false), "Taste 05");
     }
 
     #[test]

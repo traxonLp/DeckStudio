@@ -125,7 +125,7 @@ fn file_name(p: &Path) -> String {
 /// Load the display in `dir`. A folder with only face.svg is a display without sources.
 pub fn load(dir: &Path, id: &str) -> Result<Face, String> {
     let svg = |name: &str| {
-        String::from_utf8(read_limited(&dir.join(name), MAX_SVG)?).map_err(|_| format!("{name} ist kein UTF-8"))
+        String::from_utf8(read_limited(&dir.join(name), MAX_SVG)?).map_err(|_| i18n::trf!("{} ist kein UTF-8", name))
     };
     let alt = if dir.join("alt.svg").is_file() { Some(svg("alt.svg")?) } else { None };
     let svg = svg("face.svg")?;
@@ -518,7 +518,7 @@ pub fn skeleton(size: &str) -> anyhow::Result<Vec<u8>> {
     let meta = json!({
         "format": FORMAT,
         "id": "meine-anzeige",
-        "name": "Meine Anzeige",
+        "name": i18n::tr("Meine Anzeige"),
         "author": "",
         "version": "1.0.0",
         "size": if key { "key" } else { "wide" },

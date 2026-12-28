@@ -19,10 +19,12 @@ use windows_sys::Win32::System::Threading::{
     GetProcessTimes, GetSystemTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     QueryFullProcessImageNameW,
 };
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_MOUSE, SendInput};
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, MB_ICONERROR,
-    MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND, MessageBoxW, SW_SHOWNORMAL,
+    EnumWindows, GW_OWNER, GetForegroundWindow, GetWindow, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, MB_ICONERROR, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND,
+    MessageBoxW, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindowAsync,
 };
 
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -106,6 +108,94 @@ pub fn windows() -> Vec<(u32, String)> {
     out
 }
 
+/// Bring the main window of a process to the front, restored if it is minimized. False if there is none or Windows
+/// does not allow it.
+pub fn to_front(pid: u32) -> bool {
+    unsafe extern "system" fn look(hwnd: HWND, out: LPARAM) -> BOOL {
+        unsafe {
+            let (want, found) = &mut *(out as *mut (u32, HWND));
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            // a window with a title and no owner is the main one, not a dialog or a helper
+            let main = pid == *want
+                && IsWindowVisible(hwnd) != 0
+                && GetWindowTextLengthW(hwnd) > 0
+                && GetWindow(hwnd, GW_OWNER).is_null();
+            if main {
+                *found = hwnd;
+            }
+            i32::from(!main)
+        }
+    }
+    let mut r: (u32, HWND) = (pid, std::ptr::null_mut());
+    unsafe {
+        EnumWindows(Some(look), &mut r as *mut (u32, HWND) as LPARAM);
+        if r.1.is_null() {
+            return false;
+        }
+        if IsIconic(r.1) != 0 {
+            ShowWindowAsync(r.1, SW_RESTORE);
+        }
+        // only the process with the last input may do this: an empty mouse event makes that us (as in PowerToys)
+        let nudge = INPUT { r#type: INPUT_MOUSE, ..std::mem::zeroed() };
+        SendInput(1, &nudge, std::mem::size_of::<INPUT>() as i32);
+        SetForegroundWindow(r.1) != 0
+    }
+}
+
+/// The large icon Windows shows for a file.
+pub fn file_icon(path: &Path) -> Option<image::RgbaImage> {
+    use windows::Win32::Foundation::SIZE;
+    use windows::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits, ReleaseDC,
+    };
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+    use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY};
+    use windows::core::HSTRING;
+
+    const N: i32 = 256;
+    if !path.is_file() {
+        return None;
+    }
+    unsafe {
+        let com = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let bmp = SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(&HSTRING::from(path), None)
+            .and_then(|f| f.GetImage(SIZE { cx: N, cy: N }, SIIGBF_ICONONLY));
+        if com.is_ok() {
+            CoUninitialize();
+        }
+        let bmp = bmp.ok()?;
+        let mut info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: N,
+                // negative: the top row first
+                biHeight: -N,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut px = vec![0u8; (N * N * 4) as usize];
+        let dc = GetDC(None);
+        let rows = GetDIBits(dc, bmp, 0, N as u32, Some(px.as_mut_ptr().cast()), &mut info, DIB_RGB_COLORS);
+        ReleaseDC(None, dc);
+        let _ = DeleteObject(bmp.into());
+        if rows != N {
+            return None;
+        }
+        // BGRA with the colors already multiplied by alpha
+        for p in px.as_chunks_mut::<4>().0 {
+            let a = u32::from(p[3]);
+            let c = |v: u8| (u32::from(v) * 255).checked_div(a).unwrap_or(0).min(255) as u8;
+            (p[0], p[1], p[2]) = (c(p[2]), c(p[1]), c(p[0]));
+        }
+        image::RgbaImage::from_raw(N as u32, N as u32, px)
+    }
+}
+
 /// When a running process was started (None: it ended, or Windows does not tell).
 pub fn started(pid: u32) -> Option<std::time::SystemTime> {
     unsafe {
@@ -172,7 +262,13 @@ pub fn memory_load() -> Option<i64> {
 
 /// ShellExecute "open" (documents, folders, .url, http links). Optional arguments.
 pub fn shell_open(target: &str, args: Option<&str>) -> std::io::Result<()> {
+    shell_open_in(target, args, None)
+}
+
+/// `shell_open` with the working folder `dir` for the program.
+pub fn shell_open_in(target: &str, args: Option<&str>, dir: Option<&Path>) -> std::io::Result<()> {
     let t = wide(target);
+    let d = dir.map(wide);
     let a = args.map(wide);
     let op = wide("open");
     let r = unsafe {
@@ -181,14 +277,14 @@ pub fn shell_open(target: &str, args: Option<&str>) -> std::io::Result<()> {
             op.as_ptr(),
             t.as_ptr(),
             a.as_ref().map_or(std::ptr::null(), |a| a.as_ptr()),
-            std::ptr::null(),
+            d.as_ref().map_or(std::ptr::null(), |d| d.as_ptr()),
             SW_SHOWNORMAL,
         )
     };
     if r as isize > 32 {
         Ok(())
     } else {
-        Err(std::io::Error::other(format!("ShellExecute {target}: Fehler {}", r as isize)))
+        Err(std::io::Error::other(i18n::trf!("{} lässt sich nicht öffnen (Fehler {})", target, r as isize)))
     }
 }
 
@@ -279,4 +375,38 @@ pub fn edge() -> Option<PathBuf> {
 
 pub fn same_file(a: &Path, b: &Path) -> bool {
     a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn icon_of_a_program() {
+        let exe = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("explorer.exe");
+        let i = file_icon(&exe).unwrap();
+        assert_eq!((i.width(), i.height()), (256, 256));
+        assert!(i.pixels().any(|p| p[3] == 255) && i.pixels().any(|p| p[3] == 0), "a shape on transparent ground");
+        assert!(file_icon(Path::new(r"C:\none\none.exe")).is_none());
+    }
+
+    /// Opens the character map for a moment: `cargo test -p deckd to_front_live -- --ignored`.
+    #[test]
+    #[ignore]
+    fn to_front_live() {
+        let nap = || std::thread::sleep(std::time::Duration::from_millis(700));
+        let before = foreground_pid().unwrap();
+        let mut c = std::process::Command::new("charmap.exe").spawn().unwrap();
+        nap();
+        let back = to_front(before);
+        nap();
+        let behind = foreground_pid() != Some(c.id());
+        let front = to_front(c.id());
+        nap();
+        let now = foreground_pid();
+        let id = c.id();
+        c.kill().unwrap();
+        c.wait().unwrap();
+        assert!(back && behind && front && now == Some(id), "{back} {behind} {front} {now:?} {id}");
+    }
 }

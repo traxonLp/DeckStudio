@@ -176,13 +176,13 @@ pub fn Rail() -> impl IntoView {
                 class="rb"
                 class:on=move || st.generator.get() && over() == Over::None
                 id="rbGen"
-                aria-label="Wallpaper-Generator"
+                aria-label=tr("Wallpaper-Generator")
                 on:click=move |_| {
                     st.close_all();
                     st.generator.set(true);
                 }
             >
-                <span class="tip">"Wallpaper-Generator"</span>
+                <span class="tip">{tr("Wallpaper-Generator")}</span>
                 {svg(r#"<path d="M3 15 12 6"/><path d="M12 2v3M10.5 3.5h3M15 7v2M14 8h2"/>"#)}
             </button>
             <span class="sp"></span>
@@ -600,7 +600,7 @@ fn AboutFly() -> impl IntoView {
                     <dd>{move || about.with(|a| or_dash(s(a, "serial")))}</dd>
                     <dt>"Firmware"</dt>
                     <dd>{firmware}</dd>
-                    <dt>"Plugin-Host"</dt>
+                    <dt>{tr("Plugin-Host")}</dt>
                     <dd>{host}</dd>
                     <dt>{tr("Daten")}</dt>
                     <dd style="color:var(--muted)">{move || about.with(|a| or_dash(s(a, "data")))}</dd>

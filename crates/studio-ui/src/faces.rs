@@ -375,10 +375,10 @@ pub fn fields(st: Store, v: Memo<Value>) -> impl IntoView {
                     }
                 })
             }}
-            <a class="mi" href=move || format!("/api/faces/skeleton.deckface?size={}", size.get()) download="meine-anzeige.deckface">
+            <a class="mi" href=move || format!("/api/faces/skeleton.deckface?size={}", size.get()) download=tr("meine-anzeige.deckface")>
                 {tool("fa-file-circle-plus", tr("Gerüst herunterladen"), tr("Leere .deckface für eine eigene Anzeige"))}
             </a>
-            <a class="mi" href=move || format!("/api/clock-template.svg?size={}", size.get()) download="uhr-vorlage.svg">
+            <a class="mi" href=move || format!("/api/clock-template.svg?size={}", size.get()) download=tr("uhr-vorlage.svg")>
                 {tool("fa-file-code", tr("Vorlage herunterladen"), tr("Die Standard-Uhr als SVG"))}
             </a>
             <p class="hint">{tr("Aufbau und Platzhalter stehen in WATCHFACES.md.")}</p>

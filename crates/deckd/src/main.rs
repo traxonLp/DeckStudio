@@ -18,6 +18,7 @@ mod config;
 mod datasrc;
 mod faces;
 mod game;
+mod games;
 mod http;
 mod images;
 mod importer;

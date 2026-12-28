@@ -119,6 +119,8 @@ pub struct Store {
     /// open updates (badge), bumped on the "updates" event
     pub upd_n: RwSignal<u64>,
     pub upd_bump: RwSignal<u32>,
+    /// /api/games, Null until a list of games was shown
+    pub games: RwSignal<Value>,
     /// /api/wallpapers
     pub wallpapers: RwSignal<Vec<Value>>,
     /// /api/faces (installed own displays), loaded when the wide key's panel first needs it
@@ -168,6 +170,7 @@ impl Store {
             log_seen: RwSignal::new(0),
             upd_n: RwSignal::new(0),
             upd_bump: RwSignal::new(0),
+            games: RwSignal::new(Value::Null),
             wallpapers: RwSignal::new(Vec::new()),
             faces: RwSignal::new(Vec::new()),
             faces_loaded: StoredValue::new(false),
@@ -407,7 +410,11 @@ impl Store {
                 }
             }
             "connected" => self.log(&trf!("D200 verbunden: {}", s(e, "serial")), false, false, None),
-            "error" => self.log(&trf!("Fehler: {}", s(e, "text")), true, true, None),
+            "error" => {
+                let (t, a) = (s(e, "text"), s(e, "action"));
+                let t = if a.is_empty() { t.to_string() } else { format!("{}: {t}", model::action_name(a)) };
+                self.log(&trf!("Fehler: {}", t), true, true, None)
+            }
             "toast" => self.log(&trf!("Plugin: {}", s(e, "text")), false, true, None),
             "info" => self.log(&trf!("Gerät: {}", s(e, "text")), false, false, None),
             "log" => {

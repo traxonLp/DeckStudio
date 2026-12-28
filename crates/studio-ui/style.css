@@ -442,6 +442,9 @@ button.reset:hover { color:#fff; border-color:var(--line); transform:rotate(-180
 .atile.on { --edge:#fff; color:#000; background-color:#fff; font-weight:700; }
 .atile.on .aic { outline-color:#000; }
 .atile.on::before { display:none; }
+/* games: covers instead of icons */
+.games .atile .aic { width:52px; height:52px; }
+.games .aic img { object-fit:cover; }
 .aempty { margin:14px 0 6px; text-align:center; color:var(--dim); font-size:9px; letter-spacing:.14em; text-transform:uppercase; }
 @keyframes apIn { from { opacity:0; clip-path:inset(0 0 100% 0); } to { clip-path:inset(0 0 0 0); } }
 @keyframes apScan { from { transform:scaleX(0); } }

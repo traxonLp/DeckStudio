@@ -213,7 +213,7 @@ pub async fn handle(State(app): State<App>, req: Request) -> Response {
     }
     let body = match to_bytes(body, MAX_BODY).await {
         Ok(b) => b.to_vec(),
-        Err(_) => return finish(json_out(413, json!({"error": "too large"}))),
+        Err(_) => return finish(json_out(413, json!({"error": i18n::tr("Die Datei ist zu groß.")}))),
     };
     let method = parts.method.clone();
     let a = app.clone();
@@ -325,6 +325,18 @@ fn get(app: &App, path: &str, q: &HashMap<String, String>) -> anyhow::Result<Out
         },
         "/api/datasources" => json_out(200, st.data.status()),
         "/api/faces" => json_out(200, st.faces_list()),
+        "/api/games" => json_out(200, crate::games::listing()),
+        "/api/games/picture" => match crate::games::picture(q.get("id").map_or("", String::as_str), false) {
+            Ok(img) => {
+                let mut out = Vec::new();
+                // small: the list shows dozens of them
+                crate::images::decode(&img)?
+                    .thumbnail(96, 96)
+                    .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)?;
+                bytes_out("image/png", out)
+            }
+            Err(e) => json_out(404, json!({"error": e.to_string()})),
+        },
         "/api/gpus" => json_out(200, crate::sensors::gpu_list()),
         "/api/faces/status" => json_out(
             200,
@@ -472,6 +484,11 @@ fn post(app: &App, path: &str, q: &HashMap<String, String>, body: &[u8]) -> anyh
             json_out(200, json!({"path": path.map(|p| p.to_string_lossy().into_owned())}))
         }
         "/api/icon" => json_out(200, json!({"icon": st.save_icon(body, qs("wide") == Some("1"))?})),
+        "/api/games/icon" => {
+            let b = body_json(body)?;
+            let wide = b["wide"].as_bool().unwrap_or(false);
+            json_out(200, json!({"icon": st.save_icon(&crate::games::picture(&s(&b, "id"), wide)?, wide)?}))
+        }
         "/api/goto" => {
             let b = body_json(body)?;
             st.goto(b["profile"].as_str(), b["page"].as_str(), false);

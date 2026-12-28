@@ -211,7 +211,7 @@ pub fn fit(keys: &[(Vec<RgbaImage>, usize)], ms: u32) -> anyhow::Result<(Vec<Vec
                 let files = results.into_iter().map(|r| r.unwrap_or_default()).collect();
                 return Ok((files, ms * step as u32, n.div_ceil(step)));
             }
-            Some(_) if step >= n => bail!("animation too large even with one frame"),
+            Some(_) if step >= n => bail!(i18n::tr("Die Animation ist zu groß, auch mit nur einem Bild")),
             // the size is roughly proportional to the frame count
             Some(pct) => step = (step + 1).max(step * pct.min(10_000) / 100 + 1).min(n),
         }

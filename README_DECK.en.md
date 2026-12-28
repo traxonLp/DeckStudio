@@ -70,8 +70,13 @@ this wallpaper until a new image is loaded or the link is removed with ✕.
 ## Actions
 
 Hotkey (`Win+Shift+S`, `Ctrl+F2`, `Alt+NumPad 1`), media, open program/file/.url
-(with arguments), website, type text (including emoji), command, folder/back, next/previous page,
+(with arguments), start game, website, type text (including emoji), command, folder/back, next/previous page,
 page indicator, switch profile, brightness, small window, plus all actions of installed Ulanzi plugins.
+
+**Start game:** a list of the installed games from Steam, Epic Games, GOG and RecompLauncher. Picture and name go onto the
+key; an own image, an own text and the wallpaper stay (**Picture of the game** takes the picture anyway). If the game is
+already running, it comes to the front. Games of other launchers (Xbox, Ubisoft, EA, Riot) work with open program.
+A game can also be chosen as the app of a profile: the deck then switches to that profile while you play.
 
 **Multi action:** several actions on one key, run from top to bottom. **Pause** waits up to 60 s, for example until a
 program is open; the delay between all steps can be set as well. Pressing the key again stops the run. If a step fails,

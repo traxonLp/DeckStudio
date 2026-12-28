@@ -184,8 +184,9 @@ fn action_summary(st: Store, v: &Value) -> String {
 pub fn action_parts(st: Store, a: &Value) -> (String, String) {
     let t = s(a, "type");
     let ut = model::ui_type(a);
-    let name = model::ACTIONS.iter().find(|(id, _)| *id == ut).map_or(t, |(_, n)| tr(n)).to_string();
+    let name = model::action_name(&ut).to_string();
     let det = match t {
+        "hotkey" if ut == "media" => model::media_name(s(a, "keys")).to_string(),
         "multi" => match model::steps(a).iter().filter(|x| s(x, "type") != "wait").count() {
             1 => tr("1 Schritt").to_string(),
             n => trf!("{} Schritte", n),
@@ -199,6 +200,7 @@ pub fn action_parts(st: Store, a: &Value) -> (String, String) {
             let v = a["value"].as_i64().unwrap_or(10);
             if a["mode"] == "set" { trf!("auf {} %", v) } else { format!("{v:+} %") }
         }
+        "game" => s(a, "name").to_string(),
         "open" => s(a, "path").rsplit(['\\', '/']).next().unwrap_or("").to_string(),
         _ => model::needed_field(t).map_or(String::new(), |f| s(a, f).replace('\n', " ")),
     };
@@ -814,7 +816,7 @@ pub fn ActionFields(v: Memo<Value>, #[prop(optional)] step: Option<usize>) -> im
                             <span>{tr("Taste")}</span>
                             <Select
                                 value=cur
-                                options={model::MEDIA.iter().map(|m| (m.to_string(), m.to_string())).collect::<Vec<_>>()}
+                                options={model::MEDIA.iter().map(|(m, n)| (m.to_string(), tr(n).to_string())).collect::<Vec<_>>()}
                                 on_change=move |v: String| set("keys", json!(v))
                             />
                         </label>
@@ -826,6 +828,7 @@ pub fn ActionFields(v: Memo<Value>, #[prop(optional)] step: Option<usize>) -> im
                     {hint(tr("Programm (mit Argumenten), Datei, Ordner, .url/.lnk oder Kurzname wie chrome, calc."))}
                 }
                     .into_any(),
+                "game" => view! { <crate::games::GameField a=a step=step /> }.into_any(),
                 "website" => text_field("URL", "url", "").into_any(),
                 "command" => text_field(tr("Befehl"), "command", "").into_any(),
                 "text" => view! {
@@ -1246,6 +1249,13 @@ fn ProfilePane() -> impl IntoView {
                     }
                 />
             </label>
+            <crate::games::AppOfGame
+                app=Signal::derive(move || prof.get().1)
+                on_pick=move |v: String| {
+                    let p = st.profile.get_untracked();
+                    st.edit(|c| c["profiles"][&p]["app"] = json!(v));
+                }
+            />
             <p class="hint" style="margin:0">
                 {tr("Mit App-Pfad schaltet das Deck automatisch auf dieses Profil, solange die App im Vordergrund ist.")}
             </p>

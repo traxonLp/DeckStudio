@@ -100,6 +100,11 @@ pub fn tr_in(lang: Lang, de: &'static str) -> &'static str {
     }
 }
 
+/// Is there an English entry? For tests of tables whose labels go through `tr` later.
+pub fn has_english(de: &str) -> bool {
+    english().contains_key(de)
+}
+
 /// `tr` for texts with values: `{}` takes the next value, `{0}`, `{1}` a given one (for another word order).
 pub fn tr_fmt(de: &'static str, args: &[&dyn Display]) -> String {
     fill(tr(de), args)
@@ -178,7 +183,7 @@ mod tests {
     fn every_text_has_english() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let mut missing = Vec::new();
-        for krate in ["deckd", "studio", "studio-ui"] {
+        for krate in ["d200-hid", "deckd", "studio", "studio-ui"] {
             let mut stack = vec![root.join(krate).join("src")];
             while let Some(dir) = stack.pop() {
                 for e in std::fs::read_dir(&dir).unwrap().flatten() {

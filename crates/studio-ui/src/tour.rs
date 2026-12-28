@@ -112,7 +112,7 @@ fn steps() -> Vec<Step> {
         Step {
             target: Some("#rbGen"),
             open: false,
-            title: "Wallpaper-Generator",
+            title: tr("Wallpaper-Generator"),
             text: tr("Gestalte ein Bild, das sich über alle Tasten zieht, und leg es direkt auf eine Seite."),
             task: None,
         },

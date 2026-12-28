@@ -1283,7 +1283,7 @@ fn ProjPane() -> impl IntoView {
     let file = NodeRef::<leptos::html::Input>::new();
     let save = move |_| {
         let j = g.snapshot(true).to_json(true).to_string();
-        api::download(j.as_bytes(), "application/json", "ulanzi-d200-projekt.json");
+        api::download(j.as_bytes(), "application/json", tr("ulanzi-d200-projekt.json"));
         st.toast(tr("Projekt gespeichert"), false, None);
     };
     let load = move |e: ev::Event| {

@@ -995,6 +995,7 @@ dependencies = [
  "chrono",
  "d200-proto",
  "hidapi",
+ "i18n",
  "parking_lot",
  "serde_json",
 ]

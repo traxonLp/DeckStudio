@@ -37,13 +37,19 @@ const NOT_GAMES: [&str; 7] = [
     r"\steamapps\common\soundpad\",
 ];
 
+/// In a store library, but not a game (a folder ends in `\`).
+pub fn is_tool(path: &str) -> bool {
+    let low = path.to_ascii_lowercase();
+    NOT_GAMES.iter().any(|n| low.contains(n))
+}
+
 /// The game's folder in a store library, as its name.
 fn store_game(path: &str) -> Option<String> {
-    // ASCII only, so positions in `low` are positions in `path`
-    let low = path.to_ascii_lowercase();
-    if NOT_GAMES.iter().any(|n| low.contains(n)) {
+    if is_tool(path) {
         return None;
     }
+    // ASCII only, so positions in `low` are positions in `path`
+    let low = path.to_ascii_lowercase();
     STORES.iter().find_map(|s| {
         let rest = &path[low.find(s)? + s.len()..];
         rest.split_once('\\').map(|(dir, _)| dir.to_string())
@@ -106,6 +112,14 @@ impl Known {
     }
 }
 
+/// RecompLauncher's `library.json` (Null without it).
+pub fn recomp_library() -> Value {
+    std::env::var_os("APPDATA")
+        .and_then(|d| std::fs::read(Path::new(&d).join(r"com.recomplauncher.app\library.json")).ok())
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
 /// The games Windows and RecompLauncher know, read again every minute.
 fn known_games() -> Known {
     static CACHE: Mutex<Option<(Instant, Known)>> = Mutex::new(None);
@@ -125,11 +139,7 @@ fn known_games() -> Known {
                 .collect()
         })
         .unwrap_or_default();
-    let recomp = std::env::var_os("APPDATA")
-        .and_then(|d| std::fs::read(Path::new(&d).join(r"com.recomplauncher.app\library.json")).ok())
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .map(|v| recomp_games(&v))
-        .unwrap_or_default();
+    let recomp = recomp_games(&recomp_library());
     let l = Known { exes, recomp };
     *c = Some((Instant::now(), l.clone()));
     l
