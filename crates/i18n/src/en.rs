@@ -499,8 +499,8 @@ pub static EN: &[(&str, &str)] = &[
     ("Dieses Spiel ist auf diesem PC nicht installiert.", "This game is not installed on this PC."),
     ("Bild des Spiels", "Picture of the game"),
     (
-        "Spiele aus Steam, Epic Games, GOG und RecompLauncher. Läuft das Spiel schon, kommt es in den Vordergrund.",
-        "Games from Steam, Epic Games, GOG and RecompLauncher. If the game is already running, it comes to the front.",
+        "Spiele aus Steam, Epic Games, GOG, RecompLauncher und Prism Launcher. Läuft das Spiel schon, kommt es in den Vordergrund.",
+        "Games from Steam, Epic Games, GOG, RecompLauncher and Prism Launcher. If the game is already running, it comes to the front.",
     ),
     ("oder Spiel", "or game"),
     ("Zu diesem Spiel gibt es kein Bild", "There is no picture for this game"),

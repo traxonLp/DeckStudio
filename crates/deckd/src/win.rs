@@ -143,6 +143,29 @@ pub fn to_front(pid: u32) -> bool {
     }
 }
 
+/// The command line of a running process.
+pub fn command_line(pid: u32) -> Option<String> {
+    use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessCommandLineInformation};
+    use windows_sys::Win32::Foundation::UNICODE_STRING;
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        // u64: aligned for the UNICODE_STRING at the start, its text follows in the same buffer (up to 64 KB)
+        let mut buf = vec![0u64; 9000];
+        let size = (buf.len() * 8) as u32;
+        let mut len = 0;
+        let r = NtQueryInformationProcess(h, ProcessCommandLineInformation, buf.as_mut_ptr().cast(), size, &mut len);
+        CloseHandle(h);
+        let s = &*buf.as_ptr().cast::<UNICODE_STRING>();
+        if r < 0 || s.Buffer.is_null() {
+            return None;
+        }
+        Some(String::from_utf16_lossy(std::slice::from_raw_parts(s.Buffer, usize::from(s.Length) / 2)))
+    }
+}
+
 /// The large icon Windows shows for a file.
 pub fn file_icon(path: &Path) -> Option<image::RgbaImage> {
     use windows::Win32::Foundation::SIZE;
@@ -380,6 +403,13 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_command_line() {
+        let c = command_line(std::process::id()).unwrap();
+        assert!(c.contains("deckd"), "{c}");
+        assert_eq!(command_line(0), None);
+    }
 
     #[test]
     fn icon_of_a_program() {

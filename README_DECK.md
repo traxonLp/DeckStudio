@@ -73,10 +73,11 @@ Tastenkombination (`Win+Shift+S`, `Ctrl+F2`, `Alt+NumPad 1`), Medien, Programm/D
 (mit Argumenten), Spiel starten, Website, Text tippen (inkl. Emoji), Befehl, Ordner/zurück, Seite vor/zurück,
 Seitenanzeige, Profil wechseln, Helligkeit, kleines Fenster, plus alle Aktionen installierter Ulanzi-Plugins.
 
-**Spiel starten:** Liste der installierten Spiele aus Steam, Epic Games, GOG und RecompLauncher. Bild und Name kommen auf
-die Taste, ein eigenes Bild, ein eigener Text und das Wallpaper bleiben (**Bild des Spiels** übernimmt das Bild trotzdem). Läuft das
+**Spiel starten:** Liste der installierten Spiele aus Steam, Epic Games, GOG und RecompLauncher sowie
+der Minecraft-Instanzen von Prism Launcher. Bild und Name kommen auf die Taste, ein eigenes Bild, ein eigener Text und das Wallpaper bleiben (**Bild des Spiels** übernimmt das Bild trotzdem). Läuft das
 Spiel schon, kommt es in den Vordergrund. Spiele anderer Launcher (Xbox, Ubisoft, EA, Riot) gehen über Programm öffnen.
-Im Profil lässt sich ein Spiel auch als App wählen, dann wechselt das Deck beim Spielen von selbst auf dieses Profil.
+Im Profil lässt sich ein Spiel auch als App wählen, dann wechselt das Deck beim Spielen von selbst auf dieses Profil (nicht
+bei Prism-Instanzen, sie laufen alle im selben Java).
 
 **Mehrfachaktion:** mehrere Aktionen auf einer Taste, von oben nach unten ausgeführt. **Pause** wartet bis zu 60 s, etwa
 bis ein Programm offen ist; dazu kommt der einstellbare Abstand zwischen den Schritten. Ein zweiter Druck auf die Taste

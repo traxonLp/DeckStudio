@@ -1,8 +1,8 @@
 //! The installed games, for the action "Spiel starten" (`{"type": "game", "game": "steam:1454400", "name": …}`).
 //!
 //! Read from what the launchers keep on disk: Steam (`appmanifest_*.acf` of every library), Epic (manifests in
-//! ProgramData), GOG (registry) and RecompLauncher (`library.json`). The config only holds the id. What gets started
-//! always comes from the list read here, so an imported profile can not bring a command along.
+//! ProgramData), GOG (registry), RecompLauncher (`library.json`) and Prism Launcher (one `instance.cfg` per Minecraft
+//! instance). The config only holds the id. What gets started always comes from the list read here, so an imported profile can not bring a command along.
 
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -28,6 +28,11 @@ enum Start {
     Exe {
         args: String,
         dir: Option<PathBuf>,
+    },
+    /// a Minecraft instance: `exe` is the launcher, the game itself runs in some Java
+    Prism {
+        instance: PathBuf,
+        icon: Option<PathBuf>,
     },
 }
 
@@ -221,6 +226,104 @@ fn recomp(library: &Value) -> Vec<Game> {
         .collect()
 }
 
+// ---------- Prism Launcher ----------
+
+/// A value of Prism's INI files: maybe in quotes, with backslash escapes.
+fn ini(t: &str, key: &str) -> Option<String> {
+    let v = t.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('='))?.trim();
+    let v = v.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(v);
+    let mut out = String::new();
+    let mut c = v.chars().peekable();
+    while let Some(ch) = c.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match c.next() {
+            Some('x') => {
+                let mut n = 0;
+                for _ in 0..4 {
+                    let Some(d) = c.peek().and_then(|d| d.to_digit(16)) else { break };
+                    n = n * 16 + d;
+                    c.next();
+                }
+                out.extend(char::from_u32(n));
+            }
+            Some('n' | 'r' | 't') => out.push(' '),
+            Some(o) => out.push(o),
+            None => {}
+        }
+    }
+    Some(out.trim().to_string()).filter(|v| !v.is_empty())
+}
+
+/// prismlauncher.exe: the one that handles its links, else where the installer put it.
+fn prism_exe() -> Option<PathBuf> {
+    let link = || {
+        let k =
+            RegKey::predef(HKEY_CURRENT_USER).open_subkey(r"Software\Classes\prismlauncher\shell\open\command").ok()?;
+        let c: String = k.get_value("").ok()?;
+        c.strip_prefix('"')?.split('"').next().map(PathBuf::from)
+    };
+    let setup = |root| {
+        let k = RegKey::predef(root).open_subkey(r"Software\PrismLauncher").ok()?;
+        let d: String = k.get_value("InstallDir").ok()?;
+        Some(Path::new(&d).join("prismlauncher.exe"))
+    };
+    [link(), setup(HKEY_CURRENT_USER), setup(HKEY_LOCAL_MACHINE)].into_iter().flatten().find(|p| p.is_file())
+}
+
+/// The instances of the launcher `exe` with its data in `data`.
+fn prism_games(exe: &Path, data: &Path) -> Vec<Game> {
+    let cfg = std::fs::read_to_string(data.join("prismlauncher.cfg")).unwrap_or_default();
+    // both can also be absolute, `join` then takes that
+    let place = |key: &str, default: &str| data.join(ini(&cfg, key).unwrap_or(default.into()).replace('/', r"\"));
+    let icons: Vec<PathBuf> =
+        std::fs::read_dir(place("IconsDir", "icons")).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(place("InstanceDir", "instances")).into_iter().flatten().flatten() {
+        let folder = e.file_name().to_string_lossy().into_owned();
+        // unfinished downloads
+        if folder.starts_with('.') || folder.starts_with("_LAUNCHER_TEMP") {
+            continue;
+        }
+        let Ok(t) = std::fs::read(e.path().join("instance.cfg")) else { continue };
+        let t = String::from_utf8_lossy(&t);
+        // the icons that come with the launcher are not files
+        let icon = ini(&t, "iconKey").and_then(|k| {
+            icons.iter().find(|p| [p.file_name(), p.file_stem()].contains(&Some(std::ffi::OsStr::new(&k)))).cloned()
+        });
+        out.push(Game {
+            id: format!("prism:{folder}"),
+            name: ini(&t, "name").unwrap_or(folder),
+            source: "Prism Launcher",
+            dir: None,
+            exe: Some(exe.to_path_buf()),
+            start: Start::Prism { instance: e.path(), icon },
+        });
+    }
+    // copies often keep the name, only their folders differ
+    let names: Vec<String> = out.iter().map(|g| g.name.clone()).collect();
+    for g in &mut out {
+        if names.iter().filter(|n| **n == g.name).count() > 1 {
+            g.name = g.id["prism:".len()..].to_string();
+        }
+    }
+    out
+}
+
+fn prism() -> Vec<Game> {
+    let Some(exe) = prism_exe() else { return Vec::new() };
+    let here = exe.parent().filter(|d| d.join("portable.txt").is_file()).map(Path::to_path_buf);
+    prism_games(&exe, &here.unwrap_or_else(|| crate::paths::roaming_appdata().join("PrismLauncher")))
+}
+
+/// Is `cmd` the command line of the Minecraft of `instance`? Java gets the folder of its native libraries there.
+fn runs_instance(cmd: &str, instance: &Path) -> bool {
+    let norm = |s: &str| s.to_lowercase().replace('/', r"\");
+    norm(cmd).contains(&format!(r"{}\", norm(&instance.to_string_lossy())))
+}
+
 // ---------- all ----------
 
 /// Every installed game by source and name.
@@ -236,6 +339,7 @@ pub fn list() -> Vec<Game> {
     l.extend(epic());
     l.extend(gog());
     l.extend(recomp(&game::recomp_library()).into_iter().filter(|g| g.exe.as_ref().is_some_and(|e| e.is_file())));
+    l.extend(prism());
     l.sort_by_cached_key(|g| (g.source != "Steam", g.source, g.name.to_lowercase(), g.id.clone()));
     // the main library is also in the list of libraries
     l.dedup_by(|a, b| a.id == b.id);
@@ -248,6 +352,17 @@ fn find(id: &str) -> Option<Game> {
 }
 
 impl Game {
+    fn is_process(&self, pid: u32) -> bool {
+        let Some(path) = win::exe_of_pid(pid) else { return false };
+        match &self.start {
+            Start::Prism { instance, .. } => {
+                let java = path.file_stem().is_some_and(|s| s.to_string_lossy().to_lowercase().starts_with("java"));
+                java && win::command_line(pid).is_some_and(|c| runs_instance(&c, instance))
+            }
+            _ => self.owns(&path),
+        }
+    }
+
     /// Is `path` a program of this game?
     fn owns(&self, path: &Path) -> bool {
         let low = path.to_string_lossy().to_lowercase();
@@ -257,6 +372,10 @@ impl Game {
 
     /// For the automatic profile switch: any program of the game's folder (ends in `\`), else its exe.
     fn app(&self) -> String {
+        // all instances run in the same Java, its path does not tell which one
+        if matches!(self.start, Start::Prism { .. }) {
+            return String::new();
+        }
         match (&self.dir, &self.exe) {
             (dir, Some(e)) if dir.as_ref().is_none_or(|d| !e.starts_with(d)) => e.to_string_lossy().into_owned(),
             (Some(d), _) => format!(r"{}\", d.display()),
@@ -273,7 +392,18 @@ impl Game {
             let names = if wide { [flat, tall].concat() } else { [tall, flat].concat() };
             steam_picture(&cache, &names)
         });
-        cover.or_else(|| Some(images::encode_png(&win::file_icon(self.exe.as_ref()?)?)))
+        let icon = || match &self.start {
+            Start::Prism { icon: Some(p), .. } => {
+                let d = std::fs::read(p).ok()?;
+                if images::is_svg(&d) {
+                    images::render_image(&d, images::ICON)
+                } else {
+                    images::decode(&d).ok().map(|_| d)
+                }
+            }
+            _ => None,
+        };
+        cover.or_else(icon).or_else(|| Some(images::encode_png(&win::file_icon(self.exe.as_ref()?)?)))
     }
 }
 
@@ -299,18 +429,21 @@ pub fn start(id: &str, name: &str) -> Result<(), String> {
         return Ok(());
     }
     let g = find(id).ok_or_else(|| i18n::trf!("{} ist nicht installiert", if name.is_empty() { id } else { name }))?;
-    let running = win::windows().into_iter().find(|(pid, _)| win::exe_of_pid(*pid).is_some_and(|p| g.owns(&p)));
+    let running = win::windows().into_iter().find(|(pid, _)| g.is_process(*pid));
     if let Some((pid, _)) = running {
         // never a second copy, even if Windows keeps the window in the back
         win::to_front(pid);
         return Ok(());
     }
+    let exe = g.exe.as_deref().unwrap_or(Path::new("")).to_string_lossy();
     match &g.start {
-        Start::Link(l) => win::shell_open(l, None),
-        Start::Exe { args, dir } => {
-            let exe = g.exe.as_deref().unwrap_or(Path::new("")).to_string_lossy();
-            win::shell_open_in(&exe, (!args.is_empty()).then_some(args), dir.as_deref())
+        Start::Prism { instance, .. } => {
+            // the launcher knows an instance by its folder; a file name has no quotes on Windows
+            let folder = instance.file_name().unwrap_or_default().to_string_lossy();
+            win::shell_open(&exe, Some(&format!("--launch \"{folder}\"")))
         }
+        Start::Link(l) => win::shell_open(l, None),
+        Start::Exe { args, dir } => win::shell_open_in(&exe, (!args.is_empty()).then_some(args), dir.as_deref()),
     }
     .map_err(|e| e.to_string())
 }
@@ -398,9 +531,66 @@ mod tests {
     }
 
     #[test]
+    fn prism_instances() {
+        let data = std::env::temp_dir().join(format!("deckd-prism-{}", std::process::id()));
+        let inst = |folder: &str, cfg: &str| {
+            let d = data.join("inst").join(folder);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("instance.cfg"), cfg).unwrap();
+        };
+        std::fs::create_dir_all(data.join("icons")).unwrap();
+        std::fs::write(data.join("icons").join("pack.v1.png"), "x").unwrap();
+        std::fs::write(data.join("prismlauncher.cfg"), "[General]\r\nInstanceDir=inst\r\nMoveInstanceDir=no\r\n")
+            .unwrap();
+        inst("1.21", "[General]\niconKey=pack.v1\nname=\"A, \\\"b\\\" \\xe4\"\n");
+        inst("Copy", "name=Same\n");
+        inst("Same", "name=Same\n");
+        inst(".tmp", "name=x\n");
+        std::fs::create_dir_all(data.join("inst").join("empty")).unwrap();
+        let mut l = prism_games(Path::new(r"C:\P\prismlauncher.exe"), &data);
+        std::fs::remove_dir_all(&data).unwrap();
+        l.sort_by(|a, b| a.id.cmp(&b.id));
+        let got: Vec<_> = l.iter().map(|g| (g.id.as_str(), g.name.as_str())).collect();
+        assert_eq!(got, [("prism:1.21", "A, \"b\" ä"), ("prism:Copy", "Copy"), ("prism:Same", "Same")]);
+        assert!(matches!(&l[0].start, Start::Prism { icon: Some(p), .. } if p.ends_with("pack.v1.png")));
+        assert!(l.iter().all(|g| g.app().is_empty()));
+        let cmd = r#""C:\java\javaw.exe" "-Djava.library.path=C:/Prism/instances/1.21/natives" X"#;
+        assert!(runs_instance(cmd, Path::new(r"c:\prism\Instances\1.21")));
+        assert!(!runs_instance(cmd, Path::new(r"c:\prism\instances\1.2")));
+    }
+
+    #[test]
     fn unknown_game_is_an_error() {
         assert!(start("steam:none", "Foo").unwrap_err().contains("Foo"));
         assert!(start("", "").is_ok());
+    }
+
+    /// Starts the game in GAME_ID, puts another window in front, starts it again, then ends it:
+    /// `GAME_ID="prism:x" cargo test -p deckd start_live -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn start_live() {
+        let id = std::env::var("GAME_ID").unwrap();
+        let g = find(&id).unwrap();
+        let running = || win::windows().into_iter().find(|(p, _)| g.is_process(*p));
+        assert!(running().is_none(), "already running");
+        let before = win::foreground_pid().unwrap();
+        start(&id, "").unwrap();
+        let t = Instant::now();
+        while running().is_none() && t.elapsed() < Duration::from_secs(100) {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        let (pid, title) = running().expect("no window");
+        println!("{title} after {:?}", t.elapsed());
+        std::thread::sleep(Duration::from_secs(8));
+        win::to_front(before);
+        std::thread::sleep(Duration::from_secs(1));
+        let behind = win::foreground_pid() != Some(pid);
+        start(&id, "").unwrap();
+        std::thread::sleep(Duration::from_secs(1));
+        let front = win::foreground_pid() == Some(pid);
+        std::process::Command::new("taskkill").args(["/PID", &pid.to_string()]).status().unwrap();
+        assert!(behind && front, "behind {behind}, front {front}");
     }
 
     /// The games of this computer: `cargo test -p deckd games_live -- --ignored --nocapture`.

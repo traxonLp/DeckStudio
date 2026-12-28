@@ -229,7 +229,7 @@ pub fn GameField(a: Value, step: Option<usize>) -> impl IntoView {
             </div>
         })}
         <p class="hint" style="margin:0">
-            {tr("Spiele aus Steam, Epic Games, GOG und RecompLauncher. Läuft das Spiel schon, kommt es in den Vordergrund.")}
+            {tr("Spiele aus Steam, Epic Games, GOG, RecompLauncher und Prism Launcher. Läuft das Spiel schon, kommt es in den Vordergrund.")}
         </p>
     }
 }
